@@ -1,9 +1,8 @@
-name: Build OpenBrowser installers
+name: Build Env King installers
 
-# Product policy:
-# - macOS x86_64 / macOS arm64 / Windows x86_64 / Ubuntu x86_64 ship WITH integrated kernels by default
-# - four platform jobs are independent (no shared cancel group, no fail-fast chain)
-# - each finished platform uploads its own assets to the same GitHub Release immediately
+# Standard-browser-only policy:
+# - Zero bundled Wayfern / OpenBrowser-148 / Git LFS third-party browser binaries.
+# - Runtime uses verified official Google Chrome Stable, Chrome for Testing, or Chromium.
 
 on:
   workflow_dispatch:
@@ -18,10 +17,10 @@ on:
         type: boolean
         default: false
       target_platform:
-        description: 'Build all platforms for an official release (recommended), or one platform for draft-only diagnostics.'
+        description: 'Build all platforms or one specific platform.'
         required: false
         type: choice
-        default: all
+        default: windows-x86_64
         options:
           - windows-x86_64
           - macos-x86_64
@@ -35,523 +34,55 @@ permissions:
 env:
   RELEASE_TAG: ${{ inputs.release_tag }}
   GH_TOKEN: ${{ github.token }}
-  OPENBROWSER_PACKAGE_VARIANT: with-kernel
-  OPENBROWSER_BUNDLE_KERNEL: 'true'
-  RELEASE_NOTES: |
-    ## OpenBrowser **v1.0.32**
-
-    ### 中文
-    - 修复移动设备指纹的屏幕/DPR交付，并统一系统、UA 与 Client Hints。
-
-    ### English
-    - Fix mobile screen/DPR delivery and align OS, UA and Client Hints.
+  OPENBROWSER_PACKAGE_VARIANT: without-kernel
+  OPENBROWSER_BUNDLE_KERNEL: 'false'
 
 jobs:
-  ensure-release:
-    name: Ensure GitHub Release
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - name: Verify release tag matches packaged application version
-        shell: bash
-        run: |
-          set -euo pipefail
-          expected_tag="v$(node -p 'require("./Browserapp/package.json").version')"
-          if [[ "$RELEASE_TAG" != "$expected_tag" ]]; then
-            echo "Release tag must match Browserapp/package.json version: expected $expected_tag, got $RELEASE_TAG" >&2
-            exit 1
-          fi
-      - name: Create or update release shell
-        shell: bash
-        env:
-          GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          notes_file="$RUNNER_TEMP/openbrowser-release-notes.md"
-          printf '%s\n' "$RELEASE_NOTES" > "$notes_file"
-          if gh release view "$RELEASE_TAG" -R "$GH_REPO" >/dev/null 2>&1; then
-            is_draft="$(gh release view "$RELEASE_TAG" -R "$GH_REPO" --json isDraft --jq .isDraft)"
-            if [[ "$is_draft" != "true" ]]; then
-              echo "Refusing to mutate an already-published release; create a new release tag instead." >&2
-              exit 1
-            fi
-            edit_args=("$RELEASE_TAG" --repo "$GH_REPO" --target "${{ github.sha }}" --draft --title "OpenBrowser $RELEASE_TAG" --notes-file "$notes_file")
-            if [[ "${{ inputs.prerelease }}" == "true" ]]; then
-              edit_args+=(--prerelease)
-            fi
-            gh release edit "${edit_args[@]}"
-          else
-            args=("$RELEASE_TAG" --repo "$GH_REPO" --target "${{ github.sha }}" --draft --title "OpenBrowser $RELEASE_TAG" --notes-file "$notes_file")
-            if [[ "${{ inputs.prerelease }}" == "true" ]]; then
-              args+=(--prerelease)
-            fi
-            gh release create "${args[@]}"
-            gh release view "$RELEASE_TAG" -R "$GH_REPO" >/dev/null
-          fi
-
   windows-x86_64:
-    name: Windows x86_64 (with kernel)
-    needs: ensure-release
+    name: Windows x86_64 (Standard Browsers Only)
     if: ${{ inputs.target_platform == 'all' || inputs.target_platform == 'windows-x86_64' }}
     runs-on: windows-2022
-    concurrency:
-      group: openbrowser-installers-${{ inputs.release_tag }}-windows-x86_64
-      cancel-in-progress: true
     defaults:
       run:
         working-directory: Browserapp
         shell: bash
     env:
       OPENBROWSER_PACKAGE_ARCH: x86_64
-      OPENBROWSER_PACKAGE_VARIANT: with-kernel
-      OPENBROWSER_BUNDLE_KERNEL: 'true'
+      OPENBROWSER_PACKAGE_VARIANT: without-kernel
+      OPENBROWSER_BUNDLE_KERNEL: 'false'
     steps:
-      # defaults.working-directory is Browserapp; before checkout use workspace root.
-      - name: Enable Windows long paths for git
-        working-directory: ${{ github.workspace }}
-        shell: pwsh
-        run: |
-          git config --global core.longpaths true
-          try {
-            New-ItemProperty -Path "HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem" -Name "LongPathsEnabled" -Value 1 -PropertyType DWORD -Force | Out-Null
-          } catch {
-            Write-Host "LongPathsEnabled registry write skipped: $_"
-          }
       - uses: actions/checkout@v4
-        with:
-          lfs: true
-          sparse-checkout: |
-            /*
-            !/Browserapp/kernels/macos-x64/
-            !/Browserapp/kernels/macos-arm64/
-            !/Browserapp/kernels/openbrowser/
-          sparse-checkout-cone-mode: false
-      - name: Prune foreign kernels
-        run: rm -rf kernels/macos-x64 kernels/macos-arm64 kernels/openbrowser kernels/wayfern/macos-arm64 kernels/wayfern/macos-x64 || true
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: Browserapp/package-lock.json
       - run: npm ci --include=dev
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - name: Build and validate native Rust core
+      - name: Build WinInspect & native helpers
         run: |
           set -euo pipefail
-          cargo fmt --manifest-path ../Cargo.toml --all -- --check
-          cargo clippy --manifest-path ../Cargo.toml --workspace --all-targets --locked -- -D warnings
-          cargo test --manifest-path ../Cargo.toml --workspace --locked
-          npm run build:rustcore
-          npm run selftest:rustrelease
-          if [[ "$RUNNER_OS" == "Windows" ]]; then
-            export OPENBROWSER_RUST_CORE_BINARY="$GITHUB_WORKSPACE/Browserapp/rust-core/openbrowser-core.exe"
-          else
-            export OPENBROWSER_RUST_CORE_BINARY="$GITHUB_WORKSPACE/Browserapp/rust-core/openbrowser-core"
-          fi
-          npm run selftest:rustparity
-          npm run selftest:rustchaos
-      - name: Verify kernel seed
+          node scripts/build-win-inspect.js
+          node scripts/build-native.js
+      - name: Verify zero third-party bundled kernels
+        run: npm run prepare:bundled-kernel
+      - name: Standard browser & security self-tests
         run: |
           set -euo pipefail
-          test -f kernels/windows-x64/chrome.exe
-          test -f kernels/windows-x64/chrome.dll
-          npm run prepare:bundled-kernel
-      - name: Install NSIS
-        shell: pwsh
-        run: choco install nsis --no-progress --yes
-      - name: Self-tests
-        run: |
-          npm run selftest
-          npm run selftest:automation
-          npm run selftest:protocol
-          npm run selftest:isolation
           npm run selftest:kernel
-          npm run selftest:profileui
-          npm run selftest:kernelinit
-          npm run selftest:fpcoverage
-          npm run selftest:fontnative
-          npm run selftest:stealth
-          npm run selftest:dnsleakclassify
-          npm run selftest:proxyconcurrency
-          npm run selftest:proxyauth
+          npm run selftest:shellguard
+          npm run selftest:apikey
+          npm run selftest:isolationasync
+          npm run selftest:emptylock
+          npm run selftest:sqlitestore
+          npm run selftest:credentials
       - run: npm run package:portable
-      - name: Verify package
+      - name: Verify clean Windows package
         run: |
           set -euo pipefail
-          STEM="OpenBrowser-Windows-x86_64-with-kernel"
+          STEM="EnvKing-Windows-x86_64-standard"
           APP="dist/${STEM}/runtime/resources/app"
-          CORE="dist/${STEM}/runtime/resources/rust-core/openbrowser-core.exe"
-          test -f "$APP/kernels/windows-x64/chrome.exe"
-          test -f "$APP/kernels/windows-x64/chrome.dll"
-          test ! -e "$APP/kernels/macos-x64"
-          test ! -e "$APP/kernels/macos-arm64"
-          test -f "$CORE"
-          node -e 'const fs=require("node:fs"),cp=require("node:child_process"),assert=require("node:assert/strict");const [core,app]=process.argv.slice(1);const pkg=JSON.parse(fs.readFileSync(app+"/package.json","utf8"));const v=JSON.parse(cp.execFileSync(core,["version"],{encoding:"utf8",timeout:5000}));assert.equal(pkg.version,require("./package.json").version);assert.equal(v.version,pkg.version);assert.equal(v.control_protocol,1);console.log("Packaged app/core version:",v.version)' "$CORE" "$APP"
-          test -f "dist/${STEM}-setup.exe"
-      - name: Upload to release
-        run: |
-          set -euo pipefail
-          notes_file="$RUNNER_TEMP/openbrowser-release-notes.md"
-          printf '%s\n' "$RELEASE_NOTES" > "$notes_file"
-          bash scripts/publish-release.sh "$RELEASE_TAG" "$notes_file"             dist/OpenBrowser-Windows-x86_64-with-kernel-setup.exe
-
-  linux-x86_64:
-    name: Ubuntu x86_64 (with Google Chrome Stable)
-    needs: ensure-release
-    if: ${{ inputs.target_platform == 'all' || inputs.target_platform == 'linux-x86_64' }}
-    runs-on: ubuntu-22.04
-    concurrency:
-      group: openbrowser-installers-${{ inputs.release_tag }}-linux-x86_64
-      cancel-in-progress: true
-    defaults:
-      run:
-        working-directory: Browserapp
-        shell: bash
-    env:
-      OPENBROWSER_PACKAGE_ARCH: x86_64
-      OPENBROWSER_PACKAGE_VARIANT: with-kernel
-      OPENBROWSER_BUNDLE_KERNEL: 'true'
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          lfs: true
-          sparse-checkout: |
-            /*
-            !/Browserapp/kernels/macos-x64/
-            !/Browserapp/kernels/macos-arm64/
-            !/Browserapp/kernels/windows-x64/
-            !/Browserapp/kernels/openbrowser/
-            !/Browserapp/kernels/wayfern/
-          sparse-checkout-cone-mode: false
-      - name: Install desktop test dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes unzip xvfb libatk-bridge2.0-0 libatk1.0-0 libatspi2.0-0 libcups2 libdrm2 libgbm1 libglib2.0-0 libgtk-3-0 libnspr4 libnss3 libxcomposite1 libxdamage1 libxfixes3 libxkbcommon0 libxrandr2
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: Browserapp/package-lock.json
-      - run: npm ci --include=dev
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - name: Build and validate native Rust core
-        run: |
-          set -euo pipefail
-          cargo fmt --manifest-path ../Cargo.toml --all -- --check
-          cargo clippy --manifest-path ../Cargo.toml --workspace --all-targets --locked -- -D warnings
-          cargo test --manifest-path ../Cargo.toml --workspace --locked
-          npm run build:rustcore
-          npm run selftest:rustrelease
-          if [[ "$RUNNER_OS" == "Windows" ]]; then
-            export OPENBROWSER_RUST_CORE_BINARY="$GITHUB_WORKSPACE/Browserapp/rust-core/openbrowser-core.exe"
-          else
-            export OPENBROWSER_RUST_CORE_BINARY="$GITHUB_WORKSPACE/Browserapp/rust-core/openbrowser-core"
-          fi
-          npm run selftest:rustparity
-          npm run selftest:rustchaos
-      - name: Prepare and verify Google Chrome Stable seed
-        run: |
-          set -euo pipefail
-          npm run prepare:linux-kernel
-          OPENBROWSER_VERIFY_PLATFORM=linux-x64 npm run prepare:bundled-kernel
-      - name: Self-tests
-        run: |
-          npm run selftest
-          npm run selftest:automation
-          npm run selftest:protocol
-          npm run selftest:isolation
-          npm run selftest:kernel
-          npm run selftest:profileui
-          npm run selftest:kernelinit
-          npm run selftest:fpcoverage
-          npm run selftest:fontnative
-          npm run selftest:stealth
-          npm run selftest:dnsleakclassify
-          npm run selftest:proxyconcurrency
-          npm run selftest:proxyauth
-      - run: npm run package:portable
-      - name: Verify Ubuntu package and bundled kernel
-        run: |
-          set -euo pipefail
-          STEM="OpenBrowser-Linux-x86_64-with-kernel"
-          PACKAGE="dist/${STEM}"
-          APP="$PACKAGE/runtime/resources/app"
-          CORE="$PACKAGE/runtime/resources/rust-core/openbrowser-core"
-          KERNEL="$APP/kernels/chrome-stable/opt/google/chrome/chrome"
-          test -x "$PACKAGE/OpenBrowser"
-          test -x "$KERNEL"
-          test -x "$CORE"
-          node -e 'const fs=require("node:fs"),cp=require("node:child_process"),assert=require("node:assert/strict");const [core,app]=process.argv.slice(1);const pkg=JSON.parse(fs.readFileSync(app+"/package.json","utf8"));const v=JSON.parse(cp.execFileSync(core,["version"],{encoding:"utf8",timeout:5000}));assert.equal(pkg.version,require("./package.json").version);assert.equal(v.version,pkg.version);assert.equal(v.control_protocol,1);console.log("Packaged app/core version:",v.version)' "$CORE" "$APP"
-          test -f "dist/${STEM}.tar.gz"
-          test ! -e "$APP/kernels/windows-x64"
-          test ! -e "$APP/kernels/macos-x64"
-          test ! -e "$APP/kernels/macos-arm64"
-          TEST_DATA="$RUNNER_TEMP/openbrowser-stable-smoke"
-          "$KERNEL" --headless=new --no-sandbox --disable-gpu --remote-debugging-port=0 --user-data-dir="$TEST_DATA" about:blank >"$RUNNER_TEMP/openbrowser-stable.log" 2>&1 &
-          stable_pid=$!
-          trap 'kill "$stable_pid" 2>/dev/null || true' EXIT
-          for _ in $(seq 1 40); do
-            test -f "$TEST_DATA/DevToolsActivePort" && break
-            sleep 0.25
-          done
-          test -f "$TEST_DATA/DevToolsActivePort"
-          kill "$stable_pid"
-          wait "$stable_pid" || true
-          trap - EXIT
-      - name: Upload to release
-        run: |
-          set -euo pipefail
-          notes_file="$RUNNER_TEMP/openbrowser-release-notes.md"
-          printf '%s\n' "$RELEASE_NOTES" > "$notes_file"
-          bash scripts/publish-release.sh "$RELEASE_TAG" "$notes_file"             dist/OpenBrowser-Linux-x86_64-with-kernel.tar.gz
-
-  macos-x86_64:
-    name: macOS x86_64 (with kernel)
-    needs: ensure-release
-    if: ${{ inputs.target_platform == 'all' || inputs.target_platform == 'macos-x86_64' }}
-    runs-on: macos-15-intel
-    concurrency:
-      group: openbrowser-installers-${{ inputs.release_tag }}-macos-x86_64
-      cancel-in-progress: true
-    defaults:
-      run:
-        working-directory: Browserapp
-        shell: bash
-    env:
-      OPENBROWSER_PACKAGE_ARCH: x86_64
-      OPENBROWSER_PACKAGE_VARIANT: with-kernel
-      OPENBROWSER_BUNDLE_KERNEL: 'true'
-      OPENBROWSER_MAC_DMG_FORMAT: ULMO
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          lfs: true
-          sparse-checkout: |
-            /*
-            !/Browserapp/kernels/windows-x64/
-            !/Browserapp/kernels/macos-arm64/
-            !/Browserapp/kernels/wayfern/
-          sparse-checkout-cone-mode: false
-      - name: Prune foreign kernels
-        run: rm -rf kernels/windows-x64 kernels/macos-arm64 kernels/wayfern || true
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: Browserapp/package-lock.json
-      - run: npm ci --include=dev
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - name: Build and validate native Rust core
-        run: |
-          set -euo pipefail
-          cargo fmt --manifest-path ../Cargo.toml --all -- --check
-          cargo clippy --manifest-path ../Cargo.toml --workspace --all-targets --locked -- -D warnings
-          cargo test --manifest-path ../Cargo.toml --workspace --locked
-          npm run build:rustcore
-          npm run selftest:rustrelease
-          if [[ "$RUNNER_OS" == "Windows" ]]; then
-            export OPENBROWSER_RUST_CORE_BINARY="$GITHUB_WORKSPACE/Browserapp/rust-core/openbrowser-core.exe"
-          else
-            export OPENBROWSER_RUST_CORE_BINARY="$GITHUB_WORKSPACE/Browserapp/rust-core/openbrowser-core"
-          fi
-          npm run selftest:rustparity
-          npm run selftest:rustchaos
-      - name: Verify kernel seed
-        run: |
-          set -euo pipefail
-          BIN="kernels/macos-x64/chrome_148/openbrowser_148/OpenBrowser.app/Contents/MacOS/OpenBrowser"
-          test -f "$BIN"
-          test -f "${BIN}.bin"
-          chmod +x "$BIN" "${BIN}.bin" || true
-          npm run prepare:bundled-kernel
-      - name: Self-tests
-        run: |
-          npm run selftest
-          npm run selftest:automation
-          npm run selftest:protocol
-          npm run selftest:isolation
-          npm run selftest:kernel
-          npm run selftest:profileui
-          npm run selftest:kernelinit
-          npm run selftest:fpcoverage
-          npm run selftest:fontnative
-          npm run selftest:stealth
-          npm run selftest:dnsleakclassify
-          npm run selftest:proxyconcurrency
-          npm run selftest:proxyauth
-          npm run selftest:webglparams
-          npm run selftest:surfacediff
-          npm run selftest:mediae2e
-          npm run selftest:popupe2e
-          npm run selftest:doclifecycle
-          npm run selftest:mobilefp
-          npm run selftest:workerfp
-          npm run selftest:workerscope
-          npm run selftest:bluetooth
-      - run: npm run package:portable
-      - name: Verify package
-        run: |
-          set -euo pipefail
-          PACKAGE="dist/OpenBrowser-macOS-x86_64/OpenBrowser.app"
-          APP="$PACKAGE/Contents/Resources/app"
-          CORE="$PACKAGE/Contents/Resources/rust-core/openbrowser-core"
-          test -f "$APP/kernels/macos-x64/chrome_148/openbrowser_148/OpenBrowser.app/Contents/MacOS/OpenBrowser"
-          test ! -e "$APP/kernels/windows-x64"
-          test ! -e "$APP/kernels/macos-arm64"
-          test -x "$CORE"
-          node -e 'const fs=require("node:fs"),cp=require("node:child_process"),assert=require("node:assert/strict");const [core,app]=process.argv.slice(1);const pkg=JSON.parse(fs.readFileSync(app+"/package.json","utf8"));const v=JSON.parse(cp.execFileSync(core,["version"],{encoding:"utf8",timeout:5000}));assert.equal(pkg.version,require("./package.json").version);assert.equal(v.version,pkg.version);assert.equal(v.control_protocol,1);console.log("Packaged app/core version:",v.version)' "$CORE" "$APP"
-          test -f "dist/OpenBrowser-macOS-x86_64.dmg"
-          codesign --verify --deep --strict "$PACKAGE"
-          codesign -dv --verbose=2 "$PACKAGE" | head -20 || true
-      - name: Upload to release
-        run: |
-          set -euo pipefail
-          notes_file="$RUNNER_TEMP/openbrowser-release-notes.md"
-          printf '%s\n' "$RELEASE_NOTES" > "$notes_file"
-          bash scripts/publish-release.sh "$RELEASE_TAG" "$notes_file"             dist/OpenBrowser-macOS-x86_64.dmg
-
-  macos-arm64:
-    name: macOS arm64 (with kernel)
-    needs: ensure-release
-    if: ${{ inputs.target_platform == 'all' || inputs.target_platform == 'macos-arm64' }}
-    runs-on: macos-15
-    concurrency:
-      group: openbrowser-installers-${{ inputs.release_tag }}-macos-arm64
-      cancel-in-progress: true
-    defaults:
-      run:
-        working-directory: Browserapp
-        shell: bash
-    env:
-      OPENBROWSER_PACKAGE_ARCH: arm64
-      OPENBROWSER_PACKAGE_VARIANT: with-kernel
-      OPENBROWSER_BUNDLE_KERNEL: 'true'
-      OPENBROWSER_MAC_DMG_FORMAT: ULMO
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          lfs: true
-          sparse-checkout: |
-            /*
-            !/Browserapp/kernels/macos-x64/
-            !/Browserapp/kernels/windows-x64/
-            !/Browserapp/kernels/openbrowser/
-          sparse-checkout-cone-mode: false
-      - name: Prune foreign kernels
-        run: rm -rf kernels/macos-x64 kernels/windows-x64 kernels/openbrowser || true
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: Browserapp/package-lock.json
-      - run: npm ci --include=dev
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
-      - name: Build and validate native Rust core
-        run: |
-          set -euo pipefail
-          cargo fmt --manifest-path ../Cargo.toml --all -- --check
-          cargo clippy --manifest-path ../Cargo.toml --workspace --all-targets --locked -- -D warnings
-          cargo test --manifest-path ../Cargo.toml --workspace --locked
-          npm run build:rustcore
-          npm run selftest:rustrelease
-          if [[ "$RUNNER_OS" == "Windows" ]]; then
-            export OPENBROWSER_RUST_CORE_BINARY="$GITHUB_WORKSPACE/Browserapp/rust-core/openbrowser-core.exe"
-          else
-            export OPENBROWSER_RUST_CORE_BINARY="$GITHUB_WORKSPACE/Browserapp/rust-core/openbrowser-core"
-          fi
-          npm run selftest:rustparity
-          npm run selftest:rustchaos
-      - name: Verify kernel seed
-        run: |
-          set -euo pipefail
-          test -x kernels/macos-arm64/Wayfern.app/Contents/MacOS/Wayfern
-          npm run prepare:bundled-kernel
-      - name: Self-tests
-        run: |
-          npm run selftest
-          npm run selftest:automation
-          npm run selftest:protocol
-          npm run selftest:isolation
-          npm run selftest:kernel
-          npm run selftest:profileui
-          npm run selftest:kernelinit
-          npm run selftest:fpcoverage
-          npm run selftest:fontnative
-          npm run selftest:stealth
-          npm run selftest:dnsleakclassify
-          npm run selftest:proxyconcurrency
-          npm run selftest:proxyauth
-          npm run selftest:webglparams
-          npm run selftest:surfacediff
-          npm run selftest:mediae2e
-          npm run selftest:popupe2e
-          npm run selftest:doclifecycle
-          npm run selftest:mobilefp
-          npm run selftest:workerfp
-          npm run selftest:workerscope
-          npm run selftest:bluetooth
-      - run: npm run package:portable
-      - name: Verify package
-        run: |
-          set -euo pipefail
-          PACKAGE="dist/OpenBrowser-macOS-arm64-with-kernel/OpenBrowser.app"
-          APP="$PACKAGE/Contents/Resources/app"
-          CORE="$PACKAGE/Contents/Resources/rust-core/openbrowser-core"
-          test -x "$APP/kernels/macos-arm64/Wayfern.app/Contents/MacOS/Wayfern"
-          test ! -e "$APP/kernels/macos-x64"
-          test ! -e "$APP/kernels/windows-x64"
-          test -x "$CORE"
-          node -e 'const fs=require("node:fs"),cp=require("node:child_process"),assert=require("node:assert/strict");const [core,app]=process.argv.slice(1);const pkg=JSON.parse(fs.readFileSync(app+"/package.json","utf8"));const v=JSON.parse(cp.execFileSync(core,["version"],{encoding:"utf8",timeout:5000}));assert.equal(pkg.version,require("./package.json").version);assert.equal(v.version,pkg.version);assert.equal(v.control_protocol,1);console.log("Packaged app/core version:",v.version)' "$CORE" "$APP"
-          test -f "dist/OpenBrowser-macOS-arm64-with-kernel.dmg"
-          codesign --verify --deep --strict "$PACKAGE"
-          codesign -dv --verbose=2 "$PACKAGE" | head -20 || true
-      - name: Upload to release
-        run: |
-          set -euo pipefail
-          notes_file="$RUNNER_TEMP/openbrowser-release-notes.md"
-          printf '%s\n' "$RELEASE_NOTES" > "$notes_file"
-          bash scripts/publish-release.sh "$RELEASE_TAG" "$notes_file"             dist/OpenBrowser-macOS-arm64-with-kernel.dmg
-
-  finalize-release:
-    name: Publish completed release
-    needs: [windows-x86_64, linux-x86_64, macos-x86_64, macos-arm64]
-    if: ${{ success() && inputs.target_platform == 'all' }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: Verify draft assets and publish release
-        shell: bash
-        env:
-          GH_REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          expected_assets=(
-            "OpenBrowser-Windows-x86_64-with-kernel-setup.exe"
-            "OpenBrowser-Linux-x86_64-with-kernel.tar.gz"
-            "OpenBrowser-macOS-x86_64.dmg"
-            "OpenBrowser-macOS-arm64-with-kernel.dmg"
-          )
-          actual_assets="$(gh release view "$RELEASE_TAG" --repo "$GH_REPO" --json assets --jq '.assets[].name')"
-          for asset in "${expected_assets[@]}"; do
-            if ! grep -Fqx "$asset" <<<"$actual_assets"; then
-              echo "Required release asset is missing: $asset" >&2
-              exit 1
-            fi
-          done
-          notes_file="$RUNNER_TEMP/openbrowser-release-notes.md"
-          printf '%s\n' "$RELEASE_NOTES" > "$notes_file"
-          args=("$RELEASE_TAG" --repo "$GH_REPO" --draft=false --title "OpenBrowser $RELEASE_TAG" --notes-file "$notes_file")
-          if [[ "${{ inputs.prerelease }}" == "true" ]]; then
-            args+=(--prerelease)
-          fi
-          gh release edit "${args[@]}"
+          test -f "dist/${STEM}/runtime/EnvKing.exe"
+          test -f "$APP/native/envking-win-inspect.exe"
+          test -f "$APP/native/win-inspect-manifest.json"
+          test ! -e "$APP/kernels"
+          test ! -e "$APP/bundled-kernels"

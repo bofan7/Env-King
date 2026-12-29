@@ -17,7 +17,7 @@ const fs = require('fs');
 const fsp = require('fs/promises');
 const os = require('os');
 const path = require('path');
-const { execFileSync } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 
 const { BrowserEngine } = require('../engine');
 const {
@@ -30,6 +30,12 @@ const {
   processIdentity,
   inspectProcessMetadata,
 } = require('./protocol/cross-platform');
+const {
+  resolveVerifiedWinInspectExe,
+  verifyWinInspectIntegrity,
+  clearWinInspectCache,
+} = require('../native/win-inspect-client');
+const WIN_INSPECT_EXE = resolveVerifiedWinInspectExe();
 const {
   BrowserKernelManager,
   isWayfernKernel,
@@ -246,8 +252,6 @@ function createSameOriginTestServer() {
   };
 }
 
-const WIN_INSPECT_EXE = path.resolve(__dirname, '..', 'native', 'envking-win-inspect.exe');
-
 function inspectChromeProcessesByRoot(profileRoot) {
   if (process.platform !== 'win32') return [];
   const normRoot = path.win32.normalize(String(profileRoot)).toLowerCase();
@@ -294,8 +298,28 @@ async function main() {
   const srv = createSameOriginTestServer();
   const origin = await srv.start();
   let engine = null;
+  let controlChrome = null;
+  let controlChromeMeta = null;
+  const controlDir = path.join(scratch, 'unmanaged-control-chrome');
 
   try {
+    // T13 setup: launch an independent unmanaged official Chrome control instance
+    // using an isolated temporary --user-data-dir (never touching user's real Chrome).
+    await fsp.mkdir(controlDir, { recursive: true });
+    controlChrome = spawn('C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', [
+      `--user-data-dir=${controlDir}`,
+      '--profile-directory=Default',
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--disable-background-mode',
+      '--window-size=960,720',
+      `${origin}/read?env=control&tag=controlInit`,
+    ], { stdio: 'ignore' });
+    await srv.waitForTag('controlInit', 35000);
+    controlChromeMeta = inspectProcessMetadata(controlChrome.pid);
+    assert.strictEqual(controlChromeMeta.ok, true, 'Independent control Chrome must be inspectable');
+    assert.ok(controlChromeMeta.creationTimeMs > 0, 'Control Chrome creationTimeMs must be captured');
+
     const preUserChrome = getAllUserChromeProcesses();
 
     // T20 prerequisite: confirm Browserapp/kernels/windows-x64/chrome.exe is NOT a runnable binary (only LFS stub)
@@ -434,7 +458,21 @@ async function main() {
         requireUserDataDir: true,
       });
       assert.strictEqual(missingIdCheck.ok, false, 'Missing process info must never be treated as verified');
-      record('T12b', 'Pre-stop ownership check blocks mismatched exe, reused-PID creationTime, and missing process info', true, 'BrowserEngine 集成测试');
+      const missingCreationStop = await stopGuardProv.stop({
+        pid: runA.pid,
+        executablePath: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+        root: engine.profileRoot('env-alpha'),
+        profileId: 'env-alpha',
+        creationTimeMs: null,
+      });
+      assert.strictEqual(missingCreationStop.stopped, false);
+      assert.strictEqual(missingCreationStop.ownershipMismatch, true);
+      assert.strictEqual(isPidAlive(runA.pid), true, 'Missing creationTimeMs must refuse to stop live Chrome');
+
+      const winInspectVerify = verifyWinInspectIntegrity({ bypassCache: true });
+      assert.strictEqual(winInspectVerify.ok, true);
+      clearWinInspectCache();
+      record('T12b', 'Pre-stop ownership check blocks mismatched exe, missing/mismatched creationTime, and missing process info', true, 'BrowserEngine 集成测试');
     } finally {
       try { benignProc.kill('SIGKILL'); } catch (_) {}
     }
@@ -510,12 +548,21 @@ async function main() {
 
     await engine.stopAll();
 
-    // T13: Closing Env King must not disturb user's own Chrome
+    // T13: Closing Env King must not disturb independent unmanaged Chrome (nor host Chrome)
+    assert.ok(controlChrome?.pid && isPidAlive(controlChrome.pid), 'Unmanaged control Chrome PID must still be alive');
+    const postControlIdentity = processIdentity(controlChrome.pid, {
+      expectedExecutables: ['C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'],
+      expectedUserDataDir: controlDir,
+      expectedCreationTimeMs: controlChromeMeta.creationTimeMs,
+      requireCreationTime: true,
+      requireUserDataDir: true,
+    });
+    assert.strictEqual(postControlIdentity.ok, true, `Unmanaged control Chrome was disturbed: ${postControlIdentity.reason}`);
     const postUserChrome = getAllUserChromeProcesses();
     for (const pre of preUserChrome) {
       assert.ok(postUserChrome.some((p) => p.ProcessId === pre.ProcessId), `User Chrome PID ${pre.ProcessId} was disturbed`);
     }
-    record('T13', 'Stopping Env King does not affect user own Chrome processes', true, '真实浏览器运行测试', `userChromeCount=${preUserChrome.length}`);
+    record('T13', 'Stopping Env King leaves independent unmanaged Chrome and user Chrome unaffected', true, '真实浏览器运行测试', `controlPid=${controlChrome.pid}, userChromeCount=${preUserChrome.length}`);
 
     // T14: Default system Chrome/Edge user-data-dir must be rejected
     for (const sysRoot of systemBrowserDataRoots()) {
@@ -694,6 +741,46 @@ async function main() {
         assert.strictEqual(upstreamHits.length, 0, `Unexpected upstream update request observed: ${JSON.stringify(upstreamHits)}`);
         assert.strictEqual(outboundSeen.length, 0, `Unexpected outbound request observed in offline standard startup: ${JSON.stringify(outboundSeen)}`);
 
+        // Verify BrowserEngine direct profile launch does NOT trigger public-IP lookup (ip-api/ipinfo/etc.)
+        const netAuditEngineUd = path.join(scratch, 'net-audit-ud');
+        const netAuditProfiles = path.join(scratch, 'net-audit-profiles');
+        await fsp.mkdir(netAuditEngineUd, { recursive: true });
+        await fsp.mkdir(netAuditProfiles, { recursive: true });
+        const prevHttp = process.env.HTTP_PROXY;
+        const prevHttps = process.env.HTTPS_PROXY;
+        const prevUseEnv = process.env.NODE_USE_ENV_PROXY;
+        process.env.NODE_USE_ENV_PROXY = '1';
+        process.env.HTTP_PROXY = `http://127.0.0.1:${spyPort}`;
+        process.env.HTTPS_PROXY = `http://127.0.0.1:${spyPort}`;
+        const netAuditEngine = new BrowserEngine({ getPath: () => netAuditEngineUd }, { profileDataRoot: netAuditProfiles, browserControlMode: 'standard' });
+        try {
+          await netAuditEngine.init();
+          const netProf = (await netAuditEngine.saveProfile({
+            id: 'net-audit-env',
+            name: 'Net Audit',
+            browserEngineId: 'chrome-stable',
+            browserControlMode: 'standard',
+            networkMode: 'direct',
+            privacy: { languageMode: 'ip', timezoneMode: 'ip', geoMode: 'ip' },
+            startUrl: `${origin}/read?env=netAudit&tag=netAuditRead`,
+            advanced: { showInfoPage: false },
+          })).profile;
+          const editedProf = (await netAuditEngine.saveProfile({
+            ...netProf,
+            name: 'Net Audit Edited',
+          })).profile;
+          await netAuditEngine.start(editedProf);
+          await srv.waitForTag('netAuditRead', 25000);
+          await netAuditEngine.stop(editedProf.id);
+          assert.strictEqual(outboundSeen.length, 0, `Direct profile create/edit/start/stop must not trigger public-IP/external HTTP requests: ${JSON.stringify(outboundSeen)}`);
+        } finally {
+          await netAuditEngine.stopAll().catch(() => {});
+          netAuditEngine.sqliteStore?.close?.();
+          if (prevHttp === undefined) delete process.env.HTTP_PROXY; else process.env.HTTP_PROXY = prevHttp;
+          if (prevHttps === undefined) delete process.env.HTTPS_PROXY; else process.env.HTTPS_PROXY = prevHttps;
+          if (prevUseEnv === undefined) delete process.env.NODE_USE_ENV_PROXY; else process.env.NODE_USE_ENV_PROXY = prevUseEnv;
+        }
+
         // Graceful Electron exit via native WM_CLOSE helper (fallback to taskkill)
         try {
           execFileSync(WIN_INSPECT_EXE, ['--close-pid', String(elecChild.pid)], { windowsHide: true, stdio: 'ignore', timeout: 4000 });
@@ -706,8 +793,33 @@ async function main() {
           await new Promise((r) => setTimeout(r, 150));
         }
         assert.strictEqual(isPidAlive(elecChild.pid), false, 'Electron manager must exit cleanly without leaving residual process');
-        record('T19b', 'Real Electron runtime: 0 upstream update/outbound requests & Local API/MCP/RPA disabled', true, 'Electron 主进程测试', `outbound=${outboundSeen.length}, listeningPorts=0`);
+        record('T19b', 'Real Electron runtime: 0 upstream update/outbound requests (idle + create/edit/start/stop) & Local API/MCP/RPA disabled', true, 'Electron 主进程测试', `outbound=${outboundSeen.length}, listeningPorts=0`);
         record('T20b', 'Real Electron desktop manager starts and exits cleanly without Wayfern', true, 'Electron 主进程测试', 'ui-interactive reached & clean exit');
+
+        // T25: WinInspect supply-chain integrity tamper & missing-metadata fail-closed checks
+        if (process.platform === 'win32') {
+          const { verifyWinInspectIntegrity } = require('../native/win-inspect-client');
+          const { verifyHelperOwnershipWindows } = require('./isolation');
+          const fakeManifest = path.join(scratch, 'tampered-win-inspect-manifest.json');
+          await fsp.writeFile(fakeManifest, JSON.stringify({
+            sourceSha256: '0'.repeat(64),
+            binarySha256: '0'.repeat(64),
+          }), 'utf8');
+          assert.throws(
+            () => verifyWinInspectIntegrity({ manifestPath: fakeManifest, bypassCache: true }),
+            /SHA-256 mismatch|WIN_INSPECT_INTEGRITY_ERROR/i,
+          );
+          const missingBin = path.join(scratch, 'nonexistent-win-inspect.exe');
+          assert.throws(
+            () => verifyWinInspectIntegrity({ binaryPath: missingBin, bypassCache: true }),
+            /missing|WIN_INSPECT_INTEGRITY_ERROR/i,
+          );
+          const deadHelperCheck = verifyHelperOwnershipWindows(999999, { profileRoot: scratch });
+          assert.strictEqual(deadHelperCheck.ok, false, 'Missing process metadata must fail closed');
+          const noRootHelperCheck = verifyHelperOwnershipWindows(process.pid, {});
+          assert.strictEqual(noRootHelperCheck.ok, false, 'Missing profileRoot must fail closed');
+          record('T25', 'WinInspect SHA-256 tamper, missing binary, and helper metadata absence all fail closed', true, 'BrowserEngine 集成测试', 'tamper + missing binary + missing metadata refused');
+        }
       } finally {
         if (elecChild?.pid && isPidAlive(elecChild.pid)) {
           try { execFileSync('taskkill.exe', ['/PID', String(elecChild.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); } catch (_) {}
@@ -723,6 +835,17 @@ async function main() {
     console.error('TEST ERROR:', err);
     throw err;
   } finally {
+    if (controlChrome?.pid && isPidAlive(controlChrome.pid)) {
+      try {
+        execFileSync(WIN_INSPECT_EXE, ['--close-pid', String(controlChrome.pid)], { windowsHide: true, stdio: 'ignore', timeout: 4000 });
+      } catch (_) {}
+      for (let i = 0; i < 30 && isPidAlive(controlChrome.pid); i += 1) {
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      if (isPidAlive(controlChrome.pid)) {
+        try { execFileSync('taskkill.exe', ['/PID', String(controlChrome.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); } catch (_) {}
+      }
+    }
     if (engine) {
       await engine.stopAll().catch(() => {});
       engine.sqliteStore?.close?.();

@@ -3788,7 +3788,7 @@ class BrowserEngine {
     }
   }
 
-  async ensureExitNetworkForLocale(profile) {
+  async ensureExitNetworkForLocale(profile, options = {}) {
     if (!this.needsExitNetworkForLocale(profile)) return null;
     let network = this.networkInfo.get(profile.id);
     if (network?.countryCode || network?.ip) return network;
@@ -3797,11 +3797,15 @@ class BrowserEngine {
       : Boolean(this.stateFile && fs.existsSync(this.stateFile) && this.profiles.has(profile.id));
     const proxyRaw = String(profile.proxy || '');
     const isDirect = profile.networkMode === 'direct' || !proxyRaw || /^(direct|offline|none)$/i.test(proxyRaw);
+    // Privacy & startup latency guarantee: direct profiles must NOT query third-party
+    // public-IP APIs automatically during normal launch unless user explicitly checks network.
+    if (isDirect && options.allowDirectPublicLookup !== true) {
+      return null;
+    }
     try {
       if (!isDirect) {
         network = await this.checkProxy(profile, { allowExtract: false });
       } else {
-        // Local direct exit: geo lookup is best-effort for language/timezone only.
         network = await lookupDirectCountry();
         this.networkInfo.set(profile.id, network);
         this.emit({ type: 'status', id: profile.id, running: this.running.has(profile.id), network });
@@ -4204,19 +4208,10 @@ class BrowserEngine {
    */
   async buildStartPageUrl(profile, root, browserName, extensionCount) {
     let pageNetwork = this.networkInfo.get(profile.id) || null;
-    // 启动前尽量补全出口信息，启动页打开即可显示 IP（直连/代理同理）
     const hasProxy = profile.proxy && !/^(direct|offline|none)$/i.test(String(profile.proxy));
-    if (!pageNetwork?.ip) {
+    if (!pageNetwork?.ip && hasProxy) {
       try {
-        if (hasProxy) {
-          pageNetwork = await this.checkProxy(profile);
-        } else {
-          pageNetwork = await lookupDirectCountry();
-          if (pageNetwork) {
-            pageNetwork = { ...pageNetwork, protocol: 'direct' };
-            this.networkInfo.set(profile.id, pageNetwork);
-          }
-        }
+        pageNetwork = await this.checkProxy(profile);
       } catch (_) {
         pageNetwork = this.networkInfo.get(profile.id) || null;
       }
@@ -4481,12 +4476,14 @@ class BrowserEngine {
     });
   }
 
-  async drainProfileHelpers(root) {
+  async drainProfileHelpers(root, options = {}) {
     if (!root) return { known: true, pids: [], attempts: 0, timedOut: false };
     return isolation.drainProcessesUsingProfile(root, {
       attempts: HELPER_CLEANUP_ATTEMPTS,
       delayMs: HELPER_CLEANUP_DELAY_MS,
       timeoutMs: HELPER_CLEANUP_TIMEOUT_MS,
+      expectedExecutables: options.expectedExecutables || [],
+      minCreationTimeMs: options.minCreationTimeMs || null,
     });
   }
 
@@ -4548,28 +4545,44 @@ class BrowserEngine {
       // helpers. Re-scan the exact user-data-dir and terminate only those
       // helpers before releasing the profile lock.
       if (item.root && isChildExited(item.child)) {
-        let helperDrain = await this.drainProfileHelpers(item.root);
+        const tHelper0 = Date.now();
+        const helperOpts = {
+          expectedExecutables: [item.launchBinary || item.browser?.path].filter(Boolean),
+          minCreationTimeMs: item.processCreationTimeMs || null,
+        };
+        let helperDrain = await this.drainProfileHelpers(item.root, helperOpts);
+        const tDrain1Ms = Date.now() - tHelper0;
         if (!helperDrain.known || helperDrain.pids.length) {
           if (helperDrain.pids?.length) {
-            await isolation.terminateProcessIds?.(helperDrain.pids);
-            helperDrain = await this.drainProfileHelpers(item.root);
+            await isolation.terminateProcessIds?.(helperDrain.pids, { ...helperOpts, profileRoot: item.root });
+            helperDrain = await this.drainProfileHelpers(item.root, helperOpts);
           }
         }
         if (!helperDrain.known || helperDrain.pids.length) {
           try {
             const remaining = scanProcessesUsingProfile(item.root);
-        if (remaining?.pids?.length) {
-          for (const p of remaining.pids) {
-            if (p && p !== process.pid) {
-              await killProcessTree(p, managedBrowserKillOptions({ ...item, processCreationTimeMs: null }, item.root)).catch(() => {});
+            if (remaining?.records?.length) {
+              for (const rec of remaining.records) {
+                if (rec?.pid && rec.pid !== process.pid) {
+                  await killProcessTree(rec.pid, {
+                    force: true,
+                    expectedExecutables: helperOpts.expectedExecutables,
+                    expectedCreationTimeMs: rec.creationTimeMs || null,
+                    requireCreationTime: true,
+                    requireUserDataDir: false,
+                  }).catch(() => {});
+                }
+              }
             }
-          }
-        }
           } catch (_) {}
-          helperDrain = await this.drainProfileHelpers(item.root);
+          helperDrain = await this.drainProfileHelpers(item.root, helperOpts);
         }
+        const tSingleton0 = Date.now();
         if (item.root) {
           await removeSingletonFiles(item.root, { attempts: 6, delayMs: 40 });
+        }
+        if (process.env.ENV_KING_PERF_TIMING === '1') {
+          console.log(`[envking-timing] cleanup-helpers id=${profileId} drain1Ms=${tDrain1Ms} attempts1=${helperDrain.attempts} allHelperMs=${tSingleton0 - tHelper0} singletonMs=${Date.now() - tSingleton0}`);
         }
         const activeHelperPids = (helperDrain.pids || []).filter(isPidAlive);
         if (activeHelperPids.length > 0) {
@@ -4685,10 +4698,17 @@ class BrowserEngine {
       }
 
       if (child) {
+        if (resources.procMetaEarlyPromise && !resources.processCreationTimeMs) {
+          await Promise.race([resources.procMetaEarlyPromise, new Promise((r) => setTimeout(r, 1500))]).catch(() => {});
+        }
         exited = exited || await this.waitForChildExit(child, 2500);
         if (!exited && !isChildExited(child) && child.pid) {
           await killProcessTree(child.pid, managedBrowserKillOptions(
-            resources.browser,
+            {
+              browser: resources.browser,
+              processCreationTimeMs: resources.processCreationTimeMs || null,
+              profile: { id: resources.profileId || null },
+            },
             resources.root,
             resources.launchBinary,
           )).catch(() => {});
@@ -5194,7 +5214,10 @@ class BrowserEngine {
       child: null,
       connection: null,
     };
+    const startClock0 = Date.now();
+    const launchTimings = {};
     try {
+      const tProxy0 = Date.now();
       profile = await this.prepareProfileProxyForStart(profile);
     this.assertStartGenerationActive(profile.id, lifecycleGeneration);
     if (this._deletingProfileIds?.has(profile.id)) {
@@ -5204,6 +5227,8 @@ class BrowserEngine {
     currentStage = 'proxy'; this.emitStartProgress(profile.id, 'proxy', 18, '正在检测代理与出口…');
     await this.ensureExitNetworkForLocale(profile).catch(() => {});
     profile = this.applyResolvedLocale(profile);
+    launchTimings.networkMs = Date.now() - tProxy0;
+    const tSqlite0 = Date.now();
     const releasePersistLock = await this._acquireProfileStateLock();
     let crossPersistLock = null;
     try {
@@ -5242,6 +5267,8 @@ class BrowserEngine {
       await this._releaseCrossProcessDeleteLock(crossPersistLock).catch(() => {});
       releasePersistLock();
     }
+    launchTimings.sqliteSaveMs = Date.now() - tSqlite0;
+    const tKernel0 = Date.now();
     const controlMode = (profile.browserControlMode === 'advanced' || this.browserControlMode === 'advanced')
       ? 'advanced'
       : 'standard';
@@ -5252,6 +5279,8 @@ class BrowserEngine {
     }
     this.assertStartGenerationActive(profile.id, lifecycleGeneration);
     browser = this.chooseBrowser(profile);
+    launchTimings.kernelSelectMs = Date.now() - tKernel0;
+    const tFsLock0 = Date.now();
     const activeProvider = this.kernelManager.getProvider(browser.providerId || browser.source || 'chrome-stable', {
       executablePath: browser.path,
     });
@@ -5443,8 +5472,11 @@ class BrowserEngine {
     let port = null;
     try {
       currentStage = 'spawn'; this.emitStartProgress(profile.id, 'spawn', 62, '正在校验并启动标准浏览器进程…');
+      launchTimings.fsAndLockMs = Date.now() - tFsLock0;
+      const tReady0 = Date.now();
       this.assertStartGenerationActive(profile.id, lifecycleGeneration);
       await ensureKernelReadyForLaunch(browser);
+      launchTimings.kernelReadyVerifyMs = Date.now() - tReady0;
       this.assertStartGenerationActive(profile.id, lifecycleGeneration);
       const headless = /^(1|true|new)$/i.test(String(process.env.OPENBROWSER_HEADLESS || '').trim());
       if (headless && !finalArgs.some((arg) => /^--headless(?:=|$)/i.test(String(arg)))) {
@@ -5452,6 +5484,7 @@ class BrowserEngine {
         if (!finalArgs.some((arg) => String(arg).split('=')[0] === '--disable-gpu')) finalArgs.push('--disable-gpu');
       }
       const spawnEnv = { ...process.env };
+      const tSpawn0 = Date.now();
       const launched = await activeProvider.launch({
         executablePath: launchBinary,
         args: finalArgs,
@@ -5459,10 +5492,22 @@ class BrowserEngine {
         windowsHide: headless,
         stdio: ['ignore', 'pipe', 'pipe'],
       });
+      launchTimings.providerLaunchMs = Date.now() - tSpawn0;
       child = launched.child;
       launchBinary = launched.executablePath || launchBinary;
+      startupResources.profileId = profile.id;
       startupResources.launchBinary = launchBinary;
       startupResources.child = child;
+      startupResources.processCreationTimeMs = null;
+      const procMetaEarlyPromise = inspectProcessMetadataAsync(child.pid)
+        .then((meta) => {
+          if (meta && meta.ok && meta.creationTimeMs) {
+            startupResources.processCreationTimeMs = meta.creationTimeMs;
+          }
+          return meta;
+        })
+        .catch(() => null);
+      startupResources.procMetaEarlyPromise = procMetaEarlyPromise;
       childExitState = { exited: false, code: null, signal: null, error: null };
       child.once('exit', (code, signal) => {
         childExitState.exited = true;
@@ -5507,6 +5552,13 @@ class BrowserEngine {
           throw new Error(`Browser exited immediately with code ${childExitState.code}`);
         }
       }
+      const capturedProcMeta = await Promise.race([
+        startupResources.procMetaEarlyPromise,
+        new Promise((resolve) => setTimeout(resolve, 2500)),
+      ]).catch(() => null);
+      if (capturedProcMeta && capturedProcMeta.ok && capturedProcMeta.creationTimeMs) {
+        startupResources.processCreationTimeMs = capturedProcMeta.creationTimeMs;
+      }
       this.assertStartGenerationActive(profile.id, lifecycleGeneration);
     } catch (error) {
       const diagnostic = child?._startupDiagnostic || { launchBinary, profileRoot: root };
@@ -5550,8 +5602,8 @@ class BrowserEngine {
       controlMode,
       provider: activeProvider,
       launchBinary,
-      processCreationTimeMs: null,
-      _procMetaPromise: null,
+      processCreationTimeMs: startupResources.processCreationTimeMs || null,
+      _procMetaPromise: startupResources.procMetaEarlyPromise || null,
       startedAt: new Date().toISOString(),
       extensions: extensions.map((entry) => entry.id),
       loadedExtensions: reconciled.extensions || [],
@@ -5570,14 +5622,16 @@ class BrowserEngine {
     };
     this.running.set(profile.id, item);
     liveItem = item;
-    item._procMetaPromise = inspectProcessMetadataAsync(child.pid)
-      .then((meta) => {
-        if (meta && meta.ok && meta.creationTimeMs) {
-          item.processCreationTimeMs = meta.creationTimeMs;
-        }
-        return meta;
-      })
-      .catch(() => null);
+    if (!item.processCreationTimeMs) {
+      item._procMetaPromise = inspectProcessMetadataAsync(child.pid)
+        .then((meta) => {
+          if (meta && meta.ok && meta.creationTimeMs) {
+            item.processCreationTimeMs = meta.creationTimeMs;
+          }
+          return meta;
+        })
+        .catch(() => null);
+    }
     this.assertStartGenerationActive(profile.id, lifecycleGeneration);
 
     const handleChildExit = (code, signal) => {
@@ -5627,6 +5681,11 @@ class BrowserEngine {
     this.assertStartGenerationActive(profile.id, lifecycleGeneration);
     if (this.running.get(profile.id) !== item || item.cleanedUp || item.stopping) {
       throw new Error(item.cdpError || '浏览器在启动过程中异常退出');
+    }
+    launchTimings.totalEngineStartMs = Date.now() - startClock0;
+    item.launchTimings = launchTimings;
+    if (process.env.ENV_KING_PERF_TIMING === '1') {
+      console.log(`[envking-launch-timing] id=${profile.id} ${JSON.stringify(launchTimings)}`);
     }
     this.startRunningWatch(item);
     currentStage = 'ready'; this.emitStartProgress(profile.id, 'ready', 100, '启动完成');
@@ -5821,6 +5880,8 @@ class BrowserEngine {
   }
 
   async _stop(safe, item) {
+    const tStop0 = Date.now();
+    const perfTiming = process.env.ENV_KING_PERF_TIMING === '1';
     item.stopping = true;
     this.clearRunningWatch(item);
     if (item.cookieRobot) {
@@ -5877,6 +5938,7 @@ class BrowserEngine {
         graceful = await this.waitForChildExit(item.child, 6500);
       }
     }
+    const tCleanup0 = Date.now();
     const cleanupResult = await this.cleanupRunningItem(safe, item, {
       reason: 'stop',
       expected: true,
@@ -5885,6 +5947,9 @@ class BrowserEngine {
       exitTimeout: 6500,
       emitProfileClosed: false,
     });
+    if (perfTiming) {
+      console.log(`[envking-timing] engine-stop id=${safe} graceful=${graceful} preCleanupMs=${tCleanup0 - tStop0} cleanupMs=${Date.now() - tCleanup0} totalStopMs=${Date.now() - tStop0}`);
+    }
     await this.enforceDataRetention(item.root, this.profiles.get(safe) || item.profile).catch(() => {});
     if (profile.advanced?.cloudBackup) {
       item.profileClosedEmitted = true;

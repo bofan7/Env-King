@@ -24,10 +24,11 @@ const save = app.save || (() => {});
 
 // ========== Independent browser kernel channels ==========
 function kernelSourceLabel(source) {
-  if (source === 'donut-wayfern') return '独立内核';
+  if (source === 'donut-wayfern' || source === 'openbrowser-148') return '已禁用第三方内核';
   if (source === 'chrome-stable') return 'Google Chrome Stable';
   if (source === 'chrome-for-testing') return 'Chrome for Testing';
-  if (source === 'custom') return '自定义';
+  if (source === 'chromium') return 'Chromium';
+  if (source === 'custom') return 'Chromium (自定义验证)';
   return source || '—';
 }
 
@@ -47,32 +48,26 @@ async function refreshKernelPanel() {
     const st = info.kernel || await window.ops.kernelStatus();
     const k = st.kernel;
     if (badge) {
-      badge.textContent = k ? tx('已安装 · ') + kernelSourceLabel(k.source) : tx('未安装');
+      badge.textContent = k ? tx('已验证 · ') + kernelSourceLabel(k.source) : tx('未检测到可信浏览器');
       badge.style.color = k ? '#15803d' : '#b45309';
     }
-    if (pathEl) pathEl.textContent = k?.path || st.kernelsRoot || '—';
+    if (pathEl) pathEl.textContent = k?.path || '—';
     if (verEl) {
-      const remote = st.meta?.remoteVersion;
       verEl.textContent = k
-        ? `${k.version || '—'} · ${kernelSourceLabel(k.source)}${remote && remote !== k.version ? tx(' · 远端 ') + remote : ''}`
-        : tx('点击下方下载 Google Chrome Stable');
+        ? `${k.version || '—'} · ${kernelSourceLabel(k.source)}`
+        : tx('请安装官方 Google Chrome Stable 或选择可信 Chromium');
     }
     if (channelEl) {
-      channelEl.textContent = st.channel
-        ? [st.channel.name, st.channel.metaUrl].filter(Boolean).join(' · ')
-        : 'Google Chrome Stable';
+      channelEl.textContent = k
+        ? `${kernelSourceLabel(k.source)} · ${k.verified ? tx('来源校验通过') : tx('待校验')}`
+        : 'Google Chrome Stable / Chrome for Testing / Chromium';
     }
     const selection = info.kernelSelection;
-    if (activePathEl) activePathEl.textContent = selection?.browser?.path || selection?.message || tx('未选择可执行文件');
+    if (activePathEl) activePathEl.textContent = selection?.browser?.path || k?.path || selection?.message || tx('未选择可执行文件');
     if (launchModeEl) {
-      const mode = selection?.mode;
-      launchModeEl.textContent = mode === 'independent'
-        ? `独立内核 · ${selection.browser.name}`
-        : mode === 'system-manual'
-          ? `手动选择本机浏览器 · ${selection.browser.name}`
-          : mode === 'system'
-            ? `本机浏览器 · ${selection.browser.name}`
-            : tx('已阻止启动：需要独立内核');
+      launchModeEl.textContent = selection?.browser
+        ? `${selection.browser.name} · ${tx('标准隔离模式（独立 user-data-dir）')}`
+        : tx('已阻止启动：缺少已验证的标准浏览器');
     }
     if (prefer) prefer.checked = info.preferIndependentKernel !== false;
     if (allow) allow.checked = info.allowSystemBrowserFallback === true;

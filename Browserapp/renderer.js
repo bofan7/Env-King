@@ -979,8 +979,13 @@ function buildEnvBrowserCell(profile) {
   const label = document.createElement('div');
   label.className = 'env-browser-label';
 
-  const engineName = isEdge ? 'Edge' : 'Chromium';
-  // Prefer a version the profile actually reports; otherwise the installed kernel. Never invent one.
+  const engineId = String(profile.browserEngineId || '');
+  const engineName = isEdge
+    ? 'Edge'
+    : (engineId === 'chrome-for-testing'
+      ? 'Chrome for Testing'
+      : (engineId === 'chromium' ? 'Chromium' : 'Google Chrome'));
+  // Prefer a version the profile actually reports; otherwise the installed verified browser. Never invent one.
   const versionMatch = rawBrowser.match(/\b(?:Chrome|Chromium|Edge)\/(\d+[\.\d]*)/i)
     || String(profile.kernelVersion || '').match(/(\d+(?:\.\d+)*)/)
     || (!isEdge && String((typeof installedKernelVersion === 'string' && installedKernelVersion) || '').match(/(\d+(?:\.\d+)*)/));
@@ -989,8 +994,8 @@ function buildEnvBrowserCell(profile) {
 
   label.append(element('strong', '', displayVersion ? `${engineName} ${displayVersion}` : engineName));
   wrap.append(label);
-  const kernelKind = isEdge ? t('profiles.kernel.edge') : t('profiles.kernel.independent');
-  wrap.title = [isEdge ? 'Microsoft Edge' : 'Chromium', fullVersion, kernelKind].filter(Boolean).join(' · ');
+  const kernelKind = engineName;
+  wrap.title = [engineName, fullVersion, '独立 user-data-dir'].filter(Boolean).join(' · ');
   return wrap;
 }
 
@@ -2463,10 +2468,15 @@ function updateEditorVisibility() {
     proxyFields.classList.toggle('disabled', direct);
     proxyFields.hidden = direct;
   }
-  $('#editor-timezone').hidden = $('#editor-timezone-mode').value !== 'custom';
-  $('.geo-custom').hidden = $('#editor-geo-mode').value !== 'custom';
-  const customResolution = $('#editor-resolution').value === 'custom'; $('#editor-width').hidden = !customResolution; $('#editor-height').hidden = !customResolution;
-  $('#editor-font-size').hidden = $('#editor-font-mode').value !== 'custom';
+  const tzEl = $('#editor-timezone');
+  if (tzEl && $('#editor-timezone-mode')) tzEl.hidden = $('#editor-timezone-mode').value !== 'custom';
+  const geoEl = $('.geo-custom');
+  if (geoEl && $('#editor-geo-mode')) geoEl.hidden = $('#editor-geo-mode').value !== 'custom';
+  const customResolution = $('#editor-resolution')?.value === 'custom';
+  if ($('#editor-width')) $('#editor-width').hidden = !customResolution;
+  if ($('#editor-height')) $('#editor-height').hidden = !customResolution;
+  const fontSizeEl = $('#editor-font-size');
+  if (fontSizeEl && $('#editor-font-mode')) fontSizeEl.hidden = $('#editor-font-mode').value !== 'custom';
 }
 
 function renderEditorSummary() {

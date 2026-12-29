@@ -27,6 +27,7 @@ const { spawn, execFileSync } = require('child_process');
 const cdp = require('../cdp');
 const { isPidAlive } = require('./isolation');
 const { inspectProcessMetadata, processIdentity, killProcessTree } = require('./protocol/cross-platform');
+const { resolveVerifiedWinInspectExe } = require('../native/win-inspect-client');
 
 const ELECTRON_EXE = path.resolve(__dirname, '..', 'node_modules', 'desktop-shell', 'dist', 'electron.exe');
 const APP_ROOT = path.resolve(__dirname, '..');
@@ -34,6 +35,10 @@ const SCREENSHOT_DIR = path.resolve(
   process.env.ENV_KING_SCREENSHOT_DIR
     || 'C:\\Users\\32770\\.gemini\\antigravity\\brain\\0bab594f-03d2-4642-b127-3adbd114b66a\\scratch'
 );
+
+function winInspectExe() {
+  return resolveVerifiedWinInspectExe();
+}
 
 function getFreePort() {
   return new Promise((resolve, reject) => {
@@ -146,7 +151,7 @@ async function stopVerifiedElectron(pid, creationTimeMs) {
     if (check.reason === 'process is not running') return;
     throw new Error(`Refusing to stop unverified Electron PID ${pid}: ${check.reason}`);
   }
-  try { execFileSync(WIN_INSPECT_EXE, ['--close-pid', String(pid)], { windowsHide: true, stdio: 'ignore', timeout: 4000 }); } catch (_) {}
+  try { execFileSync(winInspectExe(), ['--close-pid', String(pid)], { windowsHide: true, stdio: 'ignore', timeout: 4000 }); } catch (_) {}
   for (let i = 0; i < 60; i += 1) {
     if (!isPidAlive(pid)) break;
     if (i === 25) {
@@ -159,11 +164,9 @@ async function stopVerifiedElectron(pid, creationTimeMs) {
   }
 }
 
-const WIN_INSPECT_EXE = path.resolve(__dirname, '..', 'native', 'envking-win-inspect.exe');
-
 function listChromeForProfileRoot(profileRoot) {
   const norm = path.win32.normalize(profileRoot).toLowerCase();
-  const out = execFileSync(WIN_INSPECT_EXE, ['--list-procs', 'chrome.exe'], {
+  const out = execFileSync(winInspectExe(), ['--list-procs', 'chrome.exe'], {
     encoding: 'utf8',
     windowsHide: true,
     timeout: 8000,

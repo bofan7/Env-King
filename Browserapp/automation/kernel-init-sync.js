@@ -15,11 +15,9 @@ const { fontsForOs } = require('./device-personas');
 
 const SOURCE_OPENBROWSER = 'openbrowser-148';
 
-function isOpenBrowser148(browser = {}) {
-  if (!browser) return false;
-  if (browser.source === SOURCE_OPENBROWSER) return true;
-  const p = String(browser.path || '');
-  return /openbrowser_148|kernels[/\\](macos-x64|openbrowser)[/\\]/i.test(p);
+function isOpenBrowser148() {
+  // OpenBrowser 148 custom kernel is permanently disabled in Env King Phase 2.
+  return false;
 }
 
 /** Stable ipc / --browser_id window name (SB + 9 digits). */
@@ -859,55 +857,11 @@ function verifyKernelInitReadback(written, readback, initPath) {
   }
 }
 
-async function writeOpenBrowserKernelInit(profileRoot, options = {}) {
-  const {
-    fingerprint,
-    profile = {},
-    browserPath = '',
-    resourceRoots = [],
-    templatePath = null,
-  } = options;
-  if (!profileRoot) throw new Error('profileRoot required');
-  await fsp.mkdir(profileRoot, { recursive: true });
-
-  const initPath = path.join(profileRoot, 'init.json');
-  let init = null;
-  try {
-    init = loadInitObject(await fsp.readFile(initPath));
-  } catch (_) {
-    init = null;
-  }
-  if (!init || typeof init !== 'object') {
-    const tpl = templatePath || await resolveInitTemplate(browserPath, resourceRoots);
-    if (tpl) init = await readJsonIfExists(tpl);
-  }
-  if (!init || typeof init !== 'object') init = {};
-
-  const fields = mapFingerprintToInitFields(fingerprint || {}, profile);
-  applySafetyFields(init);
-  applyFingerprintFields(init, fields);
-
-  const invariantCheck = validateKernelInitInvariants(init);
-  if (!invariantCheck.valid) {
-    throw new Error('Kernel init invariant violation: ' + invariantCheck.issues.join('; '));
-  }
-
-  const encoded = encodeInitObject(init);
-  await fsp.writeFile(initPath, encoded, 'utf8');
-
-  // 支持测试插桩以检验人为篡改捕获能力
-  if (typeof options._beforeReadback === 'function') {
-    await options._beforeReadback(initPath);
-  }
-
-  const readback = loadInitObject(await fsp.readFile(initPath));
-  verifyKernelInitReadback(init, readback, initPath);
-
+async function writeOpenBrowserKernelInit() {
   return {
-    path: initPath,
-    windowName: init.ipc.browser_window_name,
-    fields,
-    init,
+    written: false,
+    disabled: true,
+    reason: 'openbrowser-148 custom kernel is removed in Env King Phase 2',
   };
 }
 
@@ -923,9 +877,8 @@ async function writeOpenBrowserKernelInit(profileRoot, options = {}) {
  *
  * WebGL metadata (vendor / renderer / metaMode) keeps working through the CDP inject.
  */
-function fingerprintForNativeKernelInject(fp) {
-  if (!fp || typeof fp !== 'object') return fp;
-  return fp;
+function fingerprintForNativeKernelInject() {
+  return {};
 }
 
 /**

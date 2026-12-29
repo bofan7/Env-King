@@ -16,6 +16,8 @@ const IV_LENGTH = 12;
 const TAG_LENGTH = 16;
 const KEY_LENGTH = 32;
 const OBE2_INFO = Buffer.from('openbrowser-obe2-v1');
+const MAGIC_OBE2_BUF = Buffer.from(MAGIC_AES_GCM_V2, 'ascii');
+const _obe2IkmCache = new Map();
 
 let _safeStorageMock = null;
 let _cachedMasterKey = null;
@@ -54,9 +56,16 @@ function clearObe1KeyCache() {
  */
 function deriveObe2Key(masterKey, salt) {
   const mk = String(masterKey);
-  const ikm = /^[a-fA-F0-9]{64}$/.test(mk)
-    ? Buffer.from(mk, 'hex')
-    : crypto.createHash('sha256').update(mk).digest();
+  let ikm = _obe2IkmCache.get(mk);
+  if (!ikm) {
+    ikm = /^[a-fA-F0-9]{64}$/.test(mk)
+      ? Buffer.from(mk, 'hex')
+      : crypto.createHash('sha256').update(mk).digest();
+    if (_obe2IkmCache.size >= 8) {
+      _obe2IkmCache.delete(_obe2IkmCache.keys().next().value);
+    }
+    _obe2IkmCache.set(mk, ikm);
+  }
   const rawKey = crypto.hkdfSync('sha256', ikm, salt, OBE2_INFO, KEY_LENGTH);
   return Buffer.from(rawKey);
 }
@@ -424,7 +433,7 @@ function encryptAesGcmObe2(plainBuf, masterKey) {
   const enc = Buffer.concat([cipher.update(plainBuf), cipher.final()]);
   const tag = cipher.getAuthTag();
   return Buffer.concat([
-    Buffer.from(MAGIC_AES_GCM_V2, 'ascii'),
+    MAGIC_OBE2_BUF,
     salt,
     iv,
     tag,

@@ -1,2 +1,2 @@
-Browserapp/kernels/** filter=lfs diff=lfs merge=lfs -text
-Browserapp/kernels/meta/** !filter !diff !merge text
+# Wayfern / OpenBrowser-148 Git LFS kernel binaries were removed in Env King Phase 2.
+# Official Google Chrome Stable, Chrome for Testing, and Chromium are verified at runtime.

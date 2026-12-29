@@ -1,0 +1,650 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.5",
+  "serialNumber": "urn:uuid:144b646c-3655-4275-9029-152e21ecefe3",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-12-29T14:43:49.223Z",
+    "component": {
+      "type": "application",
+      "name": "Env King",
+      "version": "1.0.32",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "description": "Standard-browser multi-workspace isolation manager (Wayfern & OpenBrowser-148 removed)"
+    },
+    "properties": [
+      {
+        "name": "thirdPartyKernelsBundled",
+        "value": "false"
+      },
+      {
+        "name": "excludedLegacyKernels",
+        "value": "Wayfern, Donut Browser, OpenBrowser-148"
+      },
+      {
+        "name": "supportedRuntimeBrowsers",
+        "value": "Google Chrome Stable, Chrome for Testing, Chromium (verified at launch)"
+      }
+    ]
+  },
+  "components": [
+    {
+      "type": "library",
+      "name": "@electron-internal/extract-zip",
+      "version": "1.0.4",
+      "scope": "optional",
+      "licenses": [
+        {
+          "license": {
+            "id": "BSD-2-Clause"
+          }
+        }
+      ],
+      "description": "integrity=sha512-Zr1Vs7E9tpCNhZHDAbFVXc2gEVCG9RqPDjrno5+bdgB6LRAuvgyMHJut4NCVyYwtAieapMzc3fiQ3CSTi75ARg=="
+    },
+    {
+      "type": "library",
+      "name": "@electron/get",
+      "version": "5.0.0",
+      "scope": "optional",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "description": "integrity=sha512-pjoBpru1KdEtcExBnuHAP1cAc/5faoedw0hzJkL3o4/IJp7HNF1+fbrdxT3gMYRX2oJfvnA/WXeCTVQpYYxyJA=="
+    },
+    {
+      "type": "library",
+      "name": "@malept/cross-spawn-promise",
+      "version": "1.1.1",
+      "scope": "optional",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ],
+      "description": "integrity=sha512-RTBGWL5FWQcg9orDOCcp4LvItNzUPcyEU9bwaeJX0rJ1IQxzucC48Y0/sQLp/g6t99IQgAlGIaesJS+gTn7tVQ=="
+    },
+    {
+      "type": "library",
+      "name": "@types/node",
+      "version": "24.13.3",
+      "scope": "optional",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "description": "integrity=sha512-Dh8vAsV36ig5wa9OX4pXvMc9D3Veibfw2wix0CUwYODLD8nkj9UsLjASr49nPg+2eKzxhBV+v7L8pXvT4e639Q=="
+    },
+    {
+      "type": "library",
+      "name": "cross-spawn",
+      "version": "7.0.6",
+      "scope": "optional",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "description": "integrity=sha512-uV2QOWP2nWzsy2aMp8aRibhi9dlzF5Hgh5SHaB9OiTGEyDTiJJyx0uy51QXdyWbtAHNua4XJzUKca3OzKUd3vA=="
+    },
+    {
+      "type": "library",
+      "name": "cross-spawn-windows-exe",
+      "version": "1.2.0",
+      "scope": "optional",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ],
+      "description": "integrity=sha512-mkLtJJcYbDCxEG7Js6eUnUNndWjyUZwJ3H7bErmmtOYU/Zb99DyUkpamuIZE0b3bhmJyZ7D90uS6f+CGxRRjOw=="
+    },
+    {
+      "type": "library",
+      "name": "debug",
+      "version": "4.4.3",
+      "scope": "optional",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "description": "integrity=sha512-RGwwWnwQvkVfavKVt22FGLw+xYSdzARwm0ru6DhTVA3umU5hZc28V3kO4stgYryrTlLpuvgI9GiijltAjNbcqA=="
+    },
+    {
+      "type": "library",
+      "name": "desktop-shell (npm:electron)",
+      "version": "43.1.1",
+      "scope": "optional",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "description": "integrity=sha512-I5c5vfuVvaXpWx3IZdwvXgxQW44+e7OP1wXGVQkogLeSFSkUZ6sLCcWV05AdEcs65AO5tAIJJwbp7ixw+LdarA=="
+    },
+    {
+      "type": "library",
+      "name": "env-paths",
+      "version": "3.0.0",
+      "scope": "optional",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "description": "integrity=sha512-dtJUTepzMW3Lm/NPxRf3wP4642UWhjL2sQxc+ym2YMj1m/H2zDNQOlezafzkHwn6sMstjHTwG6iQQsctDW/b1A=="
+    },
+    {
+      "type": "library",
+      "name": "graceful-fs",
+      "version": "4.2.11",
+      "scope": "optional",
+      "licenses": [
+        {
+          "license": {
+            "id": "ISC"
+          }
+        }
+      ],
+      "description": "integrity=sha512-RbJ5/jmFcNNCcDV5o9eTnBLJ/HszWV0P73bc+Ff4nS/rJj+YaS6IGyiOL0VoBYX+l1Wrl3k63h/KrH+nhJ0XvQ=="
+    },
+    {
+      "type": "library",
+      "name": "is-docker",
+      "version": "2.2.1",
+      "scope": "optional",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "description": "integrity=sha512-F+i2BKsFrH66iaUFc0woD8sLy8getkwTwtOBjvs56Cx4CgJDeKQeqfz8wAYiSb8JOprWhHH5p77PbmYCvvUuXQ=="
+    },
+    {
+      "type": "library",
+      "name": "is-wsl",
+      "version": "2.2.0",
+      "scope": "optional",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "description": "integrity=sha512-fKzAra0rGJUUBwGBgNkHZuToZcn+TtXHpeCgmkMJMMYx1sQDYaCSyjJBSCa2nH1DGm7s3n1oBnohoVTBaN7Lww=="
+    },
+    {
+      "type": "library",
+      "name": "isexe",
+      "version": "2.0.0",
+      "scope": "optional",
+      "licenses": [
+        {
+          "license": {
+            "id": "ISC"
+          }
+        }
+      ],
+      "description": "integrity=sha512-RHxMLp9lnKHGHRng9QFhRCMbYAcVpn69smSGcq3f36xjgVVWThj4qqLbTLlq7Ssj8B+fIQ1EuCEGI2lKsyQeIw=="
+    },
+    {
+      "type": "library",
+      "name": "ms",
+      "version": "2.1.3",
+      "scope": "optional",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "description": "integrity=sha512-6FlzubTLZG3J2a/NVCAleEhjzq5oxgHyaCU9yYXvcLsvoVaHJq/s5xXI6/XXP6tz7R9xAOtHnSO/tXtF3WRTlA=="
+    },
+    {
+      "type": "library",
+      "name": "path-key",
+      "version": "3.1.1",
+      "scope": "optional",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "description": "integrity=sha512-ojmeN0qd+y0jszEtoY48r0Peq5dwMEkIlCOu6Q5f41lfkswXuKtYrhgoTpLnyIcHm24Uhqx+5Tqm2InSwLhE6Q=="
+    },
+    {
+      "type": "library",
+      "name": "progress",
+      "version": "2.0.3",
+      "scope": "optional",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "description": "integrity=sha512-7PiHtLll5LdnKIMw100I+8xJXR5gW2QwWYkT6iJva0bXitZKa/XMrSbdmg3r2Xnaidz9Qumd0VPaMrZlF9V9sA=="
+    },
+    {
+      "type": "library",
+      "name": "rcedit",
+      "version": "5.0.2",
+      "scope": "optional",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "description": "integrity=sha512-dgysxaeXZ4snLpPjn8aVtHvZDCx+aRcvZbaWBgl1poU6OPustMvOkj9a9ZqASQ6i5Y5szJ13LSvglEOwrmgUxA=="
+    },
+    {
+      "type": "library",
+      "name": "semver",
+      "version": "7.8.5",
+      "scope": "optional",
+      "licenses": [
+        {
+          "license": {
+            "id": "ISC"
+          }
+        }
+      ],
+      "description": "integrity=sha512-Y7/KDsb8LjooZpwaqGyulO6DQlksgCncchHGk+sZIY4SBvUocMBEFH5Ur1fI4dV+Jvl0w6cjvucaIi40puRioA=="
+    },
+    {
+      "type": "library",
+      "name": "shebang-command",
+      "version": "2.0.0",
+      "scope": "optional",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "description": "integrity=sha512-kHxr2zZpYtdmrN1qDjrrX/Z1rR1kG8Dx+gkpK1G4eXmvXswmcE1hTWBWYUzlraYw1/yZp6YuDY77YtvbN0dmDA=="
+    },
+    {
+      "type": "library",
+      "name": "shebang-regex",
+      "version": "3.0.0",
+      "scope": "optional",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "description": "integrity=sha512-7++dFhtcx3353uBaq8DDR4NuxBetBzC7ZQOhmTQInHEd6bSrXdiEyzCvG07Z44UYdLShWUyXt5M/yhz8ekcb1A=="
+    },
+    {
+      "type": "library",
+      "name": "sumchecker",
+      "version": "3.0.1",
+      "scope": "optional",
+      "licenses": [
+        {
+          "license": {
+            "id": "Apache-2.0"
+          }
+        }
+      ],
+      "description": "integrity=sha512-MvjXzkz/BOfyVDkG0oFOtBxHX2u3gKbMHIF/dXblZsgD3BWOFLmHovIpZY7BykJdAjcqRCBi1WYBNdEC9yI7vg=="
+    },
+    {
+      "type": "library",
+      "name": "undici",
+      "version": "7.28.0",
+      "scope": "optional",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "description": "integrity=sha512-cRZYrTDwWznlnRiPjggAGxZXanty6M8RV1ff8Wm4LWXBp7/IG8v5DnOm74DtUBp9OONpK75YlPnIjQqX0dBDtA=="
+    },
+    {
+      "type": "library",
+      "name": "undici-types",
+      "version": "7.18.2",
+      "scope": "optional",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "description": "integrity=sha512-AsuCzffGHJybSaRrmr5eHr81mwJU3kjw6M+uprWvCXiNeN9SOGwQ3Jn8jb8m3Z6izVgknn1R0FTCEAP2QrLY/w=="
+    },
+    {
+      "type": "library",
+      "name": "which",
+      "version": "2.0.2",
+      "scope": "optional",
+      "licenses": [
+        {
+          "license": {
+            "id": "ISC"
+          }
+        }
+      ],
+      "description": "integrity=sha512-BLI3Tl1TW3Pvl70l3yq3Y64i+awpwXqsGBYWkkqMtnbXgrMD+yj7rhW0kuEDxzJaYXGjEW5ogapKNMEKNMjibA=="
+    },
+    {
+      "type": "application",
+      "name": "envking-win-inspect",
+      "version": "1.0.32",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "2f492bf1fd7e7316a0988bcec7a9c53f3e8191fb315f2bbbe7da338c4a50e716"
+        }
+      ],
+      "properties": [
+        {
+          "name": "sourceFile",
+          "value": "Browserapp/native/WinInspect.cs"
+        },
+        {
+          "name": "sourceSha256",
+          "value": "5ac8e8a4e04fef57c967c8b1ad83681f1ef5b057d0cf114122faf0dcb6353313"
+        },
+        {
+          "name": "compiler",
+          "value": "csc.exe"
+        },
+        {
+          "name": "platform",
+          "value": "win32-x64"
+        }
+      ]
+    },
+    {
+      "type": "application",
+      "name": "native-extension-popup-driver",
+      "version": "1.0.32",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "8f2a3c22bf4577e2a16df6a177cc00301a88b45596e6968e999b677d3f7b56a4"
+        }
+      ],
+      "properties": [
+        {
+          "name": "sourceFile",
+          "value": "Browserapp/native-extension-popup-driver.cs"
+        },
+        {
+          "name": "sourceSha256",
+          "value": "18f4824b382a3af8df4ec4ef6c7895bec8db6f9e30d94d351705d463c5bf3188"
+        }
+      ]
+    },
+    {
+      "type": "application",
+      "name": "native-input-mirror",
+      "version": "1.0.32",
+      "licenses": [
+        {
+          "license": {
+            "id": "AGPL-3.0-only"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "e762829e683ce1802998cbd8adfe7fa64322b1e35d692e8a5994df009359c16a"
+        }
+      ],
+      "properties": [
+        {
+          "name": "sourceFile",
+          "value": "Browserapp/native-input-mirror.cs"
+        },
+        {
+          "name": "sourceSha256",
+          "value": "46955624c477ef468690b9f11234bba3bdd1f89c132d44a45078b6338852e6a6"
+        }
+      ]
+    },
+    {
+      "type": "application",
+      "name": "native-omnibox-driver",
+      "version": "1.0.32",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "e4542cbb8592cb57d05c67c2229f9343e40db577268ea915026f80dfdee036d6"
+        }
+      ],
+      "properties": [
+        {
+          "name": "sourceFile",
+          "value": "Browserapp/native-omnibox-driver.cs"
+        },
+        {
+          "name": "sourceSha256",
+          "value": "49d04b8244b98c30aac1b64a554dd2d9a9209088a461b26e45d16b6d3253f297"
+        }
+      ]
+    },
+    {
+      "type": "application",
+      "name": "native-profile-marker",
+      "version": "1.0.32",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "ffdd0a0780aa7a4803cec40d12fa31c8e00134ce7c47b0e8a6e6f2a8c52eaa0a"
+        }
+      ],
+      "properties": [
+        {
+          "name": "sourceFile",
+          "value": "Browserapp/native-profile-marker.cs"
+        },
+        {
+          "name": "sourceSha256",
+          "value": "bd30ecb72248587da80d31e85e80684cb29a76cc7cef4332733297e7247dc1a7"
+        }
+      ]
+    },
+    {
+      "type": "application",
+      "name": "native-sync-hotkeys",
+      "version": "1.0.32",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "8b7618e6cf4385023207ff9ff68c71e18bf4f744eadac9daed4f378004af013a"
+        }
+      ],
+      "properties": [
+        {
+          "name": "sourceFile",
+          "value": "Browserapp/native-sync-hotkeys.cs"
+        },
+        {
+          "name": "sourceSha256",
+          "value": "4b82841ea211ae7fb19e8552bbbfa434b134e9806d359550dae3dfc2566c6879"
+        }
+      ]
+    },
+    {
+      "type": "application",
+      "name": "native-tab-shortcut-driver",
+      "version": "1.0.32",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "d470770295d520949c32dde52f75dda6056987d2a105cc29a17305965a23c053"
+        }
+      ],
+      "properties": [
+        {
+          "name": "sourceFile",
+          "value": "Browserapp/native-tab-shortcut-driver.cs"
+        },
+        {
+          "name": "sourceSha256",
+          "value": "30d18ad5fa3612001580341e2b402dae97436ad9f07d1c3db42fca3a73f6bafc"
+        }
+      ]
+    },
+    {
+      "type": "application",
+      "name": "native-upper-ui-jitter-driver",
+      "version": "1.0.32",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "27f21cccd5674857c062085fbc4e99ec3e1e06a3b8d2d863797d2c1904ebde90"
+        }
+      ],
+      "properties": [
+        {
+          "name": "sourceFile",
+          "value": "Browserapp/native-upper-ui-jitter-driver.cs"
+        },
+        {
+          "name": "sourceSha256",
+          "value": "140974e370b0a248f84fdd9dfdaf85bb6acd8dba36d2a117b6e75492c3c9ccd8"
+        }
+      ]
+    },
+    {
+      "type": "application",
+      "name": "openbrowser-core (Rust workspace, optional native helper)",
+      "version": "1.0.32",
+      "licenses": [
+        {
+          "license": {
+            "id": "MIT"
+          }
+        }
+      ],
+      "properties": [
+        {
+          "name": "rustDependenciesCount",
+          "value": "16"
+        },
+        {
+          "name": "declaredCrates",
+          "value": "tokio, bytes, serde, serde_json, thiserror, tracing, tracing-subscriber, socket2, futures-util, async-trait, cfg-if, sha2, md-5, rand, libc, windows-sys"
+        },
+        {
+          "name": "builtLocally",
+          "value": "false (MSVC link.exe absent on host)"
+        }
+      ]
+    },
+    {
+      "type": "library",
+      "name": "lucide",
+      "version": "vendored",
+      "licenses": [
+        {
+          "license": {
+            "id": "ISC"
+          }
+        }
+      ],
+      "hashes": [
+        {
+          "alg": "SHA-256",
+          "content": "4a1df82cb2d94f5ef6e974846e7dede7440f1620cae161c9655cad48356002c2"
+        }
+      ]
+    }
+  ]
+}

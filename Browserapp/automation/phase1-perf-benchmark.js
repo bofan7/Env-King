@@ -27,11 +27,13 @@ const { spawn, execFileSync } = require('child_process');
 const cdp = require('../cdp');
 const { isPidAlive } = require('./isolation');
 const { inspectProcessMetadata, processIdentity, killProcessTree } = require('./protocol/cross-platform');
+const { resolveVerifiedWinInspectExe } = require('../native/win-inspect-client');
 
 const CHROME_EXE = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
 const ELECTRON_EXE = path.resolve(__dirname, '..', 'node_modules', 'desktop-shell', 'dist', 'electron.exe');
 const APP_ROOT = path.resolve(__dirname, '..');
 const TRIALS = Math.max(1, Number(process.env.ENV_KING_BENCH_TRIALS || 3));
+const WIN_INSPECT_EXE = resolveVerifiedWinInspectExe();
 
 function median(values) {
   const nums = values.filter((v) => typeof v === 'number' && Number.isFinite(v)).sort((a, b) => a - b);
@@ -118,8 +120,6 @@ fetch('/beacon?tag=' + encodeURIComponent(${JSON.stringify(tag)}), { method: 'PO
     },
   };
 }
-
-const WIN_INSPECT_EXE = path.resolve(__dirname, '..', 'native', 'envking-win-inspect.exe');
 
 function queryProcessSnapshot() {
   const out = execFileSync(WIN_INSPECT_EXE, ['--list-procs', 'chrome.exe', 'electron.exe', 'openbrowser-core.exe'], {
@@ -226,9 +226,13 @@ async function stopOwnedChrome(pid, creationTimeMs, userDataDir) {
     requireCreationTime: Boolean(creationTimeMs),
     requireUserDataDir: true,
   };
-  const verified = processIdentity(pid, identityOpts);
+  let verified = processIdentity(pid, identityOpts);
+  if (!verified.ok && verified.reason === 'unable to inspect process identity') {
+    await new Promise((r) => setTimeout(r, 150));
+    verified = processIdentity(pid, identityOpts);
+  }
   if (!verified.ok) {
-    if (verified.reason === 'process is not running') return;
+    if (verified.reason === 'process is not running' || !isPidAlive(pid)) return;
     throw new Error(`Refusing to stop unverified Chrome PID ${pid}: ${verified.reason}`);
   }
   try {
@@ -258,12 +262,17 @@ async function stopOwnedElectron(pid, creationTimeMs) {
     expectedCreationTimeMs: creationTimeMs || null,
     requireCreationTime: Boolean(creationTimeMs),
   };
-  const verified = processIdentity(pid, identityOpts);
+  let verified = processIdentity(pid, identityOpts);
+  if (!verified.ok && verified.reason === 'unable to inspect process identity') {
+    await new Promise((r) => setTimeout(r, 150));
+    verified = processIdentity(pid, identityOpts);
+  }
   if (!verified.ok) {
-    if (verified.reason === 'process is not running') return { exitDurationMs: 0 };
+    if (verified.reason === 'process is not running' || !isPidAlive(pid)) return { exitDurationMs: 0 };
     throw new Error(`Refusing to stop unverified Electron PID ${pid}: ${verified.reason}`);
   }
   const tExit0 = Date.now();
+  let forceTriggered = false;
   try {
     execFileSync(WIN_INSPECT_EXE, ['--close-pid', String(pid)], { windowsHide: true, stdio: 'ignore', timeout: 4000 });
   } catch (_) {}
@@ -275,9 +284,10 @@ async function stopOwnedElectron(pid, creationTimeMs) {
     await new Promise((r) => setTimeout(r, 150));
   }
   if (isPidAlive(pid)) {
+    forceTriggered = true;
     await killProcessTree(pid, { force: true, ...identityOpts }).catch(() => {});
   }
-  return { exitDurationMs: Date.now() - tExit0 };
+  return { exitDurationMs: Date.now() - tExit0, forceTriggered };
 }
 
 function launchTimedElectron(userDataDir, { extraArgs = [] } = {}) {
@@ -320,7 +330,15 @@ function launchTimedElectron(userDataDir, { extraArgs = [] } = {}) {
     };
   }
 
-  return { child, waitUiInteractive, getCreationTimeMs: () => creationTimeMs };
+  return {
+    child,
+    waitUiInteractive,
+    getCreationTimeMs: () => creationTimeMs,
+    getQuitTimings: () => ({
+      quitBrowserStopMs: timings['quit-browser-stop'] ?? null,
+      quitCleanupDoneMs: timings['quit-cleanup-done'] ?? null,
+    }),
+  };
 }
 
 async function connectElectronRendererWs(debugPort, timeoutMs = 15000) {
@@ -558,14 +576,25 @@ async function runScenarioDOrE(srv, scratch, origin, envCount, trialIdx) {
 
     try { ws.close(); } catch (_) {}
     ws = null;
-    const { exitDurationMs } = await stopOwnedElectron(launcher.child.pid, timings.creationTimeMs);
+    const { exitDurationMs, forceTriggered } = await stopOwnedElectron(launcher.child.pid, timings.creationTimeMs);
+    const quitTimings = launcher.getQuitTimings();
     await new Promise((r) => setTimeout(r, 800));
-    const residual = sampleTargets({ electronRootPid: launcher.child.pid, chromeMarkers });
+    const residual800ms = sampleTargets({ electronRootPid: launcher.child.pid, chromeMarkers }).total.count;
+    await new Promise((r) => setTimeout(r, 2200));
+    const residual3s = sampleTargets({ electronRootPid: launcher.child.pid, chromeMarkers }).total.count;
+    await new Promise((r) => setTimeout(r, 7000));
+    const residual10s = sampleTargets({ electronRootPid: launcher.child.pid, chromeMarkers }).total.count;
     return {
       browserLaunchMs,
       exitDurationMs,
+      quitBrowserStopMs: quitTimings.quitBrowserStopMs,
+      quitCleanupDoneMs: quitTimings.quitCleanupDoneMs,
+      forceTriggered,
       ...stats,
-      residualProcesses: residual.total.count,
+      residualAt800ms: residual800ms,
+      residualAt3s: residual3s,
+      residualAt10s: residual10s,
+      residualProcesses: residual10s,
     };
   } catch (err) {
     try { ws?.close(); } catch (_) {}
@@ -619,8 +648,8 @@ async function main() {
         A_nativeChromeSingle: summarizeTrials(trialsA, ['coldStartMs', 'warmStartMs', 'processCount', 'privateMb', 'workingSetMb', 'idleCpuPercent', 'residualProcesses']),
         B_nativeChromeDual: summarizeTrials(trialsB, ['concurrentLaunchMs', 'processCount', 'privateMb', 'workingSetMb', 'idleCpuPercent', 'residualProcesses']),
         C_electronIdle: summarizeTrials(trialsC, ['appReadyMs', 'readyToShowMs', 'uiInteractiveMs', 'exitDurationMs', 'electronCount', 'electronPrivateMb', 'electronWorkingSetMb', 'electronCpuPercent', 'rustHelperCount', 'residualProcesses']),
-        D_electronPlus1Chrome: summarizeTrials(trialsD, ['browserLaunchMs', 'exitDurationMs', 'electronCount', 'electronPrivateMb', 'electronWorkingSetMb', 'electronCpuPercent', 'chromeCount', 'chromePrivateMb', 'chromeWorkingSetMb', 'chromeCpuPercent', 'rustHelperCount', 'totalCount', 'totalPrivateMb', 'totalWorkingSetMb', 'totalCpuPercent', 'residualProcesses']),
-        E_electronPlus2Chrome: summarizeTrials(trialsE, ['browserLaunchMs', 'exitDurationMs', 'electronCount', 'electronPrivateMb', 'electronWorkingSetMb', 'electronCpuPercent', 'chromeCount', 'chromePrivateMb', 'chromeWorkingSetMb', 'chromeCpuPercent', 'rustHelperCount', 'totalCount', 'totalPrivateMb', 'totalWorkingSetMb', 'totalCpuPercent', 'residualProcesses']),
+        D_electronPlus1Chrome: summarizeTrials(trialsD, ['browserLaunchMs', 'exitDurationMs', 'quitBrowserStopMs', 'quitCleanupDoneMs', 'electronCount', 'electronPrivateMb', 'electronWorkingSetMb', 'electronCpuPercent', 'chromeCount', 'chromePrivateMb', 'chromeWorkingSetMb', 'chromeCpuPercent', 'rustHelperCount', 'totalCount', 'totalPrivateMb', 'totalWorkingSetMb', 'totalCpuPercent', 'residualAt800ms', 'residualAt3s', 'residualAt10s', 'residualProcesses']),
+        E_electronPlus2Chrome: summarizeTrials(trialsE, ['browserLaunchMs', 'exitDurationMs', 'quitBrowserStopMs', 'quitCleanupDoneMs', 'electronCount', 'electronPrivateMb', 'electronWorkingSetMb', 'electronCpuPercent', 'chromeCount', 'chromePrivateMb', 'chromeWorkingSetMb', 'chromeCpuPercent', 'rustHelperCount', 'totalCount', 'totalPrivateMb', 'totalWorkingSetMb', 'totalCpuPercent', 'residualAt800ms', 'residualAt3s', 'residualAt10s', 'residualProcesses']),
       },
       hostPidVerified: Boolean(hostMeta?.ok),
     };

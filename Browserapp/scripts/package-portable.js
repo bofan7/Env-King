@@ -11,12 +11,7 @@ const {
   findMacBinary,
 } = require('./resolve-host-dist');
 const { ensureHostRuntime } = require('./ensure-host-runtime');
-const {
-  findBundledWayfernKernel,
-  findBundledChromeStable,
-  isIntegratedKernelCdpReady,
-  companionLibraryForKernelBinary,
-} = require('../automation/browser-kernel');
+const { verifyWinInspectIntegrity } = require('../native/win-inspect-client');
 
 const appRoot = path.resolve(__dirname, '..');
 const packageArch = resolvePackageArch();
@@ -30,41 +25,29 @@ let hostDist = (() => {
 const distRoot = path.join(appRoot, 'dist');
 
 /**
- * Default packaging always ships the integrated kernel.
- * Opt out only with OPENBROWSER_PACKAGE_VARIANT=without-kernel or OPENBROWSER_BUNDLE_KERNEL=false.
+ * Env King Phase 2: standard-browser-only policy.
+ * Never ships Wayfern, OpenBrowser-148, or third-party bundled kernels.
  */
 function packageVariant() {
   const variant = String(process.env.OPENBROWSER_PACKAGE_VARIANT || '').trim().toLowerCase();
-  if (variant === 'without-kernel' || variant === 'no-kernel' || variant === 'kernel-free') {
-    return 'without-kernel';
+  if (variant === 'with-kernel' || variant === 'kernel' || String(process.env.OPENBROWSER_BUNDLE_KERNEL || '').toLowerCase() === 'true') {
+    throw new Error('Third-party Wayfern / OpenBrowser-148 bundled kernels are disabled in Env King; use standard browser providers');
   }
-  if (variant === 'with-kernel' || variant === 'kernel' || variant === '') {
-    // Empty defaults to with-kernel (product default).
-    if (variant === '' && String(process.env.OPENBROWSER_BUNDLE_KERNEL || 'true').toLowerCase() === 'false') {
-      return 'without-kernel';
-    }
-    return 'with-kernel';
-  }
-  throw new Error('OPENBROWSER_PACKAGE_VARIANT must be with-kernel (default) or without-kernel');
+  return 'without-kernel';
 }
 
 function bundleKernelVariantEnabled() {
-  return packageVariant() === 'with-kernel';
+  return false;
 }
 
-function packageVariantSuffix(platform = process.platform, arch = packageArch) {
-  const p = String(platform || '').toLowerCase();
-  const a = String(arch || '').toLowerCase();
-  const isVariantPlatform = p === 'win32' || p === 'linux' || (p === 'darwin' && a === 'arm64');
-  if (!isVariantPlatform) return '';
-  // Default product SKU is with-kernel; keep stable artifact suffix for CI/release assets.
-  return packageVariant() === 'without-kernel' ? '-without-kernel' : '-with-kernel';
+function packageVariantSuffix() {
+  return '-standard';
 }
 
 function packageArtifactStem(platform = process.platform, arch = packageArch) {
   const p = String(platform || '').toLowerCase();
   const productPlatform = p === 'win32' ? 'Windows' : p === 'linux' ? 'Linux' : 'macOS';
-  return `OpenBrowser-${productPlatform}-${arch}${packageVariantSuffix(platform, arch)}`;
+  return `EnvKing-${productPlatform}-${arch}${packageVariantSuffix()}`;
 }
 
 function resolvePackageArch() {
@@ -103,6 +86,9 @@ function isPackagingExcluded(entryName, fullPath = "") {
     return true;
   }
   if (lower.endsWith(".pyc") || lower.endsWith(".pyo")) {
+    return true;
+  }
+  if (lower.endsWith("-selftest.js") || lower.endsWith("-selftest.mjs") || lower === "phase1-gui-e2e.js" || lower === "phase1-perf-benchmark.js") {
     return true;
   }
 
@@ -232,52 +218,25 @@ function writeText(file, content) {
   fs.writeFileSync(file, content, 'utf8');
 }
 
-/** openbrowser-148 ships only in macOS x86_64 packages. */
-function shouldShipOpenBrowser148Kernel(platform = process.platform, arch = packageArch) {
-  const p = String(platform || '').toLowerCase();
-  const a = String(arch || '').toLowerCase();
-  const isX64 = a === 'x64' || a === 'x86_64' || a === 'amd64';
-  return p === 'darwin' && isX64;
+function shouldShipOpenBrowser148Kernel() {
+  return false;
 }
 
-function shouldShipIntegratedWayfern(platform = process.platform, arch = packageArch) {
-  const p = String(platform || '').toLowerCase();
-  const a = String(arch || '').toLowerCase();
-  const supportedPlatform = (p === 'win32' && ['x86_64', 'x64', 'amd64'].includes(a))
-    || (p === 'darwin' && a === 'arm64');
-  return supportedPlatform && bundleKernelVariantEnabled();
+function shouldShipIntegratedWayfern() {
+  return false;
 }
 
-/** Ubuntu x86_64 packages use the official Google Chrome Stable package. */
-function shouldShipChromeStable(platform = process.platform, arch = packageArch) {
-  const p = String(platform || '').toLowerCase();
-  const a = String(arch || '').toLowerCase();
-  return p === 'linux' && ['x86_64', 'x64', 'amd64'].includes(a) && bundleKernelVariantEnabled();
+function shouldShipChromeStable() {
+  return false;
 }
 
-/** @deprecated alias for shouldShipIntegratedWayfern. */
-function shouldShipBundledWayfern(platform = process.platform, arch = packageArch) {
-  return shouldShipIntegratedWayfern(platform, arch);
-}
-
-/**
- * App tree entries NOT copied into resources/app for this package.
- *
- * Integrated independent kernels live side-by-side under Browserapp/kernels/:
- *   - macos-x64/    OpenBrowser 148 (macOS Intel)
- *   - windows-x64/  Windows independent kernel
- *   - macos-arm64/  macOS arm64 independent kernel
- *   - chrome-stable/opt/google/chrome/ Ubuntu x86_64 Google Chrome Stable
- *
- * Always copy kernels/, then prune foreign platform seeds after copy.
- * Legacy bundled-kernels/ is never shipped.
- */
 function appResourceExcludes() {
   return new Set([
     'node_modules',
     'dist',
     '.git',
     'CODE_OVERVIEW.md',
+    'kernels',
     'bundled-kernels',
     'rust-core',
     'reports',
@@ -289,182 +248,60 @@ function appResourceExcludes() {
   ]);
 }
 
-function pruneForeignKernelSeeds(resourceApp, platform = process.platform, arch = packageArch) {
-  const kernelsDir = path.join(resourceApp, 'kernels');
-  if (!fs.existsSync(kernelsDir)) return;
-  const shipOpenBrowser = shouldShipOpenBrowser148Kernel(platform, arch);
-  const shipWayfern = shouldShipIntegratedWayfern(platform, arch);
-  const shipStable = shouldShipChromeStable(platform, arch);
-  const a = String(arch || '').toLowerCase();
-  const isWin = String(platform || '').toLowerCase() === 'win32';
-  const isDarwin = String(platform || '').toLowerCase() === 'darwin';
-  const isLinux = String(platform || '').toLowerCase() === 'linux';
-  const isArm64 = a === 'arm64' || a === 'aarch64';
-
-  // Keep only the platform seed for this SKU (+ shared meta/README if present).
-  const keep = new Set(['meta', 'README.md']);
-  if (shipOpenBrowser) {
-    keep.add('macos-x64');
-    keep.add('openbrowser'); // compat symlink/name
-  }
-  if (shipWayfern) {
-    if (isWin) keep.add('windows-x64');
-    if (isDarwin && isArm64) keep.add('macos-arm64');
-    keep.add('wayfern'); // legacy compat path; pruned below if empty
-  }
-  if (shipStable) keep.add('chrome-stable');
-
-  for (const entry of fs.readdirSync(kernelsDir)) {
-    if (keep.has(entry)) continue;
-    fs.rmSync(path.join(kernelsDir, entry), { recursive: true, force: true });
-  }
-
-  // Strip legacy nested seed dirs to only the shipped platform.
-  const wayfernDir = path.join(kernelsDir, 'wayfern');
-  if (fs.existsSync(wayfernDir)) {
-    if (!shipWayfern) {
-      fs.rmSync(wayfernDir, { recursive: true, force: true });
-    } else {
-      const wayKeep = new Set(['meta', 'README.md']);
-      if (isWin) wayKeep.add('windows-x64');
-      if (isDarwin && isArm64) wayKeep.add('macos-arm64');
-      for (const entry of fs.readdirSync(wayfernDir)) {
-        if (wayKeep.has(entry)) continue;
-        fs.rmSync(path.join(wayfernDir, entry), { recursive: true, force: true });
-      }
+function pruneForeignKernelSeeds(resourceApp) {
+  for (const name of ['kernels', 'bundled-kernels']) {
+    const dir = path.join(resourceApp, name);
+    if (fs.existsSync(dir)) {
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   }
-
-  // Without-kernel / wrong-platform packages should not retain empty husks.
-  if (!shipOpenBrowser) {
-    for (const name of ['macos-x64', 'openbrowser']) {
-      const p = path.join(kernelsDir, name);
-      if (fs.existsSync(p)) fs.rmSync(p, { recursive: true, force: true });
-    }
-  }
-  if (!shipWayfern) {
-    for (const name of ['windows-x64', 'macos-arm64', 'wayfern']) {
-      const p = path.join(kernelsDir, name);
-      if (fs.existsSync(p)) fs.rmSync(p, { recursive: true, force: true });
-    }
-  }
-  const stableDir = path.join(kernelsDir, 'chrome-stable');
-  if (!shipStable) {
-    if (fs.existsSync(stableDir)) fs.rmSync(stableDir, { recursive: true, force: true });
-  } else if (isLinux && fs.existsSync(stableDir)) {
-    const stableKeep = new Set(['opt', 'kernel.json']);
-    for (const entry of fs.readdirSync(stableDir)) {
-      if (stableKeep.has(entry)) continue;
-      fs.rmSync(path.join(stableDir, entry), { recursive: true, force: true });
-    }
-  }
-
-  try {
-    if (fs.existsSync(kernelsDir) && fs.readdirSync(kernelsDir).length === 0) {
-      fs.rmSync(kernelsDir, { recursive: true, force: true });
-    }
-  } catch (_) {}
 }
 
-const OPENBROWSER_148_REL = path.join(
-  'kernels',
-  'macos-x64',
-  'chrome_148',
-  'openbrowser_148',
-  'OpenBrowser.app',
-  'Contents',
-  'MacOS',
-  'OpenBrowser'
-);
-const OPENBROWSER_148_LEGACY_REL = path.join(
-  'kernels',
-  'openbrowser',
-  'chrome_148',
-  'openbrowser_148',
-  'OpenBrowser.app',
-  'Contents',
-  'MacOS',
-  'OpenBrowser'
-);
-
 /**
- * Hard assert after copy: integrated kernels only, correct platform seed, no remote staging tree.
+ * Hard assert after copy: zero Wayfern, OpenBrowser-148, or third-party kernels,
+ * and WinInspect native binary/source/manifest integrity verified on Windows.
  */
 function assertKernelPackagePolicy(resourceApp) {
-  const shipOpenBrowser = shouldShipOpenBrowser148Kernel();
-  const shipWayfern = shouldShipIntegratedWayfern();
-  const shipStable = shouldShipChromeStable();
-  const kernelsDir = path.join(resourceApp, 'kernels');
-  const openBrowserBin = fs.existsSync(path.join(resourceApp, OPENBROWSER_148_REL))
-    ? path.join(resourceApp, OPENBROWSER_148_REL)
-    : path.join(resourceApp, OPENBROWSER_148_LEGACY_REL);
-  const integrated = findBundledWayfernKernel([resourceApp, path.join(resourceApp, 'kernels')]);
-  const stable = findBundledChromeStable([resourceApp, path.join(resourceApp, 'kernels')]);
-  if (fs.existsSync(path.join(resourceApp, 'bundled-kernels'))) {
-    throw new Error('[package] FATAL: legacy bundled-kernels/ must not ship (use kernels/{platform} seeds)');
-  }
-  if (shipOpenBrowser) {
-    if (!fs.existsSync(openBrowserBin)) {
-      throw new Error(
-        '[package] FATAL: macOS x86_64 package missing openbrowser-148 binary under kernels/macos-x64: '
-        + openBrowserBin
-      );
-    }
-    for (const foreign of ['windows-x64', 'macos-arm64']) {
-      if (fs.existsSync(path.join(kernelsDir, foreign))) {
-        throw new Error(`[package] FATAL: macOS x86_64 package must not include kernels/${foreign}`);
-      }
-    }
-  } else {
-    for (const name of ['macos-x64', 'openbrowser']) {
-      if (fs.existsSync(path.join(kernelsDir, name))) {
-        throw new Error(
-          `[package] FATAL: ${name} present but this SKU is not macOS x86_64`
-          + ' (platform=' + process.platform + ' arch=' + packageArch + ')'
-        );
-      }
+  for (const name of ['kernels', 'bundled-kernels']) {
+    if (fs.existsSync(path.join(resourceApp, name))) {
+      throw new Error(`[package] FATAL: ${name}/ must not ship in standard-browser-only Env King package`);
     }
   }
-  if (shipWayfern) {
-    const expected = process.platform === 'win32' ? 'windows-x64' : 'macos-arm64';
-    if (!integrated && !fs.existsSync(path.join(kernelsDir, expected))) {
-      throw new Error(`[package] FATAL: missing integrated kernel seed under kernels/${expected}`);
-    }
-    if (!integrated) {
-      throw new Error(`[package] FATAL: kernel binary not discovered under kernels/${expected}`);
-    }
-    // Fail packaging if companion library CDP readiness markers are missing.
-    if (!isIntegratedKernelCdpReady({ path: integrated.binary || integrated.path, source: 'donut-wayfern' })) {
-      const lib = companionLibraryForKernelBinary(integrated.binary || integrated.path);
-      throw new Error(
-        '[package] FATAL: integrated kernel is not CDP-ready for RPA/Local API'
-        + ` (seed=${expected} companion=${lib || 'missing'})`
-      );
-    }
-  } else {
-    for (const name of ['windows-x64', 'macos-arm64', 'wayfern']) {
-      if (fs.existsSync(path.join(kernelsDir, name))) {
-        throw new Error(`[package] FATAL: kernels/${name} present on unsupported/without-kernel package`);
+  const forbiddenMatches = [];
+  const walkForbidden = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (/(?:wayfern|openbrowser_148|openbrowser-148|chrome_148|donut|libskit)/i.test(entry.name)) {
+        forbiddenMatches.push(full);
       }
+      if (entry.isDirectory()) walkForbidden(full);
     }
+  };
+  walkForbidden(resourceApp);
+  if (forbiddenMatches.length > 0) {
+    throw new Error('[package] FATAL: third-party kernel assets found in staged package: ' + forbiddenMatches.join(', '));
   }
-  if (shipStable) {
-    if (!stable) {
-      throw new Error(`[package] FATAL: Linux package missing Google Chrome Stable seed in ${kernelsDir}/chrome-stable`);
+  if (process.platform === 'win32') {
+    const stagedManifest = path.join(resourceApp, 'native', 'win-inspect-manifest.json');
+    const stagedExe = path.join(resourceApp, 'native', 'envking-win-inspect.exe');
+    const stagedCs = path.join(resourceApp, 'native', 'WinInspect.cs');
+    if (!fs.existsSync(stagedManifest) || !fs.existsSync(stagedExe) || !fs.existsSync(stagedCs)) {
+      throw new Error('[package] FATAL: staged Windows package missing verified WinInspect source/binary/manifest');
     }
-    try {
-      fs.accessSync(stable.binary, fs.constants.X_OK);
-    } catch (_) {
-      throw new Error(`[package] FATAL: Linux Google Chrome Stable is not executable: ${stable.binary}`);
-    }
-  } else if (fs.existsSync(path.join(kernelsDir, 'chrome-stable'))) {
-    throw new Error('[package] FATAL: Google Chrome Stable present on a package without the Linux kernel variant');
+    verifyWinInspectIntegrity({ bypassCache: true });
   }
 }
 
 function copyRustCore(resourceApp, sourceDirectory = path.join(appRoot, 'rust-core')) {
   const executable = process.platform === 'win32' ? 'openbrowser-core.exe' : 'openbrowser-core';
   const source = path.join(sourceDirectory, executable);
+  if (!fs.existsSync(source)) {
+    if (process.env.ENV_KING_REQUIRE_RUST_CORE === '1') {
+      throw new Error('Build the native Rust core before packaging: npm run build:rustcore');
+    }
+    console.warn(`[package] note: optional rust-core binary not present (${source}); packaging JS+WinInspect runtime`);
+    return;
+  }
   const result = spawnSync(source, ['version'], {
     encoding: 'utf8', timeout: 5000, windowsHide: true,
   });
@@ -507,10 +344,7 @@ function copyAppResources(resourceApp) {
     walk(kernels);
   })(resourceApp);
 
-  console.log('[package] kernel policy: openbrowser-148=' + shouldShipOpenBrowser148Kernel()
-    + ' integrated-kernel=' + shouldShipIntegratedWayfern()
-    + ' chrome-stable=' + shouldShipChromeStable()
-    + ' auto-download=chrome-stable'
+  console.log('[package] kernel policy: standard-browsers-only (zero-bundled-kernels)'
     + ' arch=' + packageArch + ' platform=' + process.platform);
   assertKernelPackagePolicy(resourceApp);
 }
@@ -524,16 +358,19 @@ function nsisGlob(value) {
 }
 
 function packageWindowsInstaller(packageRoot) {
+  const makensisProbe = spawnSync('makensis', ['/VERSION'], { windowsHide: true, stdio: 'ignore' });
+  if (makensisProbe.error && makensisProbe.error.code === 'ENOENT') {
+    console.log('[package] makensis not found on PATH; skipping NSIS .exe wrapper (portable payload ready at ' + packageRoot + ')');
+    return;
+  }
   const appVersion = require('../package.json').version || '1.0.0';
   const output = path.join(distRoot, `${packageArtifactStem()}-setup.exe`);
-  const script = path.join(distRoot, 'OpenBrowser-Windows-installer.nsi');
+  const script = path.join(distRoot, 'EnvKing-Windows-installer.nsi');
   const installSource = nsisGlob(packageRoot);
-  const installDir = '$LOCALAPPDATA\\OpenBrowser';
-  // Integrated kernels make the payload multi-hundred-MB. SOLID lzma often hits
-  // NSIS "error mmapping datablock" on CI runners; zlib is larger but reliable.
+  const installDir = '$LOCALAPPDATA\\EnvKing';
   writeText(script, [
     '!include "MUI2.nsh"',
-    'Name "OpenBrowser"',
+    'Name "Env King"',
     `OutFile "${nsisPath(output)}"`,
     `InstallDir "${installDir}"`,
     'RequestExecutionLevel user',
@@ -546,28 +383,28 @@ function packageWindowsInstaller(packageRoot) {
     '!insertmacro MUI_PAGE_INSTFILES',
     '!insertmacro MUI_PAGE_FINISH',
     '!insertmacro MUI_LANGUAGE "English"',
-    'Section "OpenBrowser" SEC_MAIN',
+    'Section "EnvKing" SEC_MAIN',
     '  SetOutPath "$INSTDIR"',
     `  File /r "${installSource}"`,
-    '  CreateDirectory "$SMPROGRAMS\\OpenBrowser"',
-    '  CreateShortCut "$SMPROGRAMS\\OpenBrowser\\OpenBrowser.lnk" "$INSTDIR\\runtime\\OpenBrowser.exe" "" "$INSTDIR\\runtime\\OpenBrowser.exe" 0',
-    '  CreateShortCut "$DESKTOP\\OpenBrowser.lnk" "$INSTDIR\\runtime\\OpenBrowser.exe" "" "$INSTDIR\\runtime\\OpenBrowser.exe" 0',
+    '  CreateDirectory "$SMPROGRAMS\\Env King"',
+    '  CreateShortCut "$SMPROGRAMS\\Env King\\Env King.lnk" "$INSTDIR\\runtime\\EnvKing.exe" "" "$INSTDIR\\runtime\\EnvKing.exe" 0',
+    '  CreateShortCut "$DESKTOP\\Env King.lnk" "$INSTDIR\\runtime\\EnvKing.exe" "" "$INSTDIR\\runtime\\EnvKing.exe" 0',
     '  WriteUninstaller "$INSTDIR\\Uninstall.exe"',
-    '  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\OpenBrowser" "DisplayName" "OpenBrowser"',
-    '  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\OpenBrowser" "UninstallString" \'"$INSTDIR\\Uninstall.exe"\'',
-    '  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\OpenBrowser" "QuietUninstallString" \'"$INSTDIR\\Uninstall.exe" /S\'',
-    '  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\OpenBrowser" "InstallLocation" "$INSTDIR"',
-    '  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\OpenBrowser" "DisplayIcon" "$INSTDIR\\runtime\\OpenBrowser.exe,0"',
-    '  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\OpenBrowser" "Publisher" "OpenBrowser"',
-    `  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\OpenBrowser" "DisplayVersion" "${appVersion}"`,
-    '  WriteRegDWORD HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\OpenBrowser" "NoModify" 1',
-    '  WriteRegDWORD HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\OpenBrowser" "NoRepair" 1',
+    '  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\EnvKing" "DisplayName" "Env King"',
+    '  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\EnvKing" "UninstallString" \'"$INSTDIR\\Uninstall.exe"\'',
+    '  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\EnvKing" "QuietUninstallString" \'"$INSTDIR\\Uninstall.exe" /S\'',
+    '  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\EnvKing" "InstallLocation" "$INSTDIR"',
+    '  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\EnvKing" "DisplayIcon" "$INSTDIR\\runtime\\EnvKing.exe,0"',
+    '  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\EnvKing" "Publisher" "Env King"',
+    `  WriteRegStr HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\EnvKing" "DisplayVersion" "${appVersion}"`,
+    '  WriteRegDWORD HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\EnvKing" "NoModify" 1',
+    '  WriteRegDWORD HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\EnvKing" "NoRepair" 1',
     'SectionEnd',
     'Section "Uninstall"',
-    '  DeleteRegKey HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\OpenBrowser"',
-    '  Delete "$SMPROGRAMS\\OpenBrowser\\OpenBrowser.lnk"',
-    '  RMDir "$SMPROGRAMS\\OpenBrowser"',
-    '  Delete "$DESKTOP\\OpenBrowser.lnk"',
+    '  DeleteRegKey HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\EnvKing"',
+    '  Delete "$SMPROGRAMS\\Env King\\Env King.lnk"',
+    '  RMDir "$SMPROGRAMS\\Env King"',
+    '  Delete "$DESKTOP\\Env King.lnk"',
     '  RMDir /r "$INSTDIR"',
     'SectionEnd',
     '',
@@ -595,6 +432,7 @@ function packageWindows() {
   const resolvedHostDist = ensureResolvedHostDist();
   const hostExe = findHostWindowsExe(resolvedHostDist);
 
+  run(process.execPath, [path.join(__dirname, 'build-win-inspect.js')]);
   run(process.execPath, [path.join(__dirname, 'build-native.js'), appRoot]);
 
   const packageRoot = path.join(distRoot, packageArtifactStem());
@@ -604,7 +442,7 @@ function packageWindows() {
   fs.mkdirSync(runtimeRoot, { recursive: true });
   copyRecursive(resolvedHostDist, runtimeRoot);
 
-  const mainExe = path.join(runtimeRoot, 'OpenBrowser.exe');
+  const mainExe = path.join(runtimeRoot, 'EnvKing.exe');
   const copiedHostExe = path.join(runtimeRoot, path.basename(hostExe));
   fs.renameSync(copiedHostExe, mainExe);
   run(process.execPath, [path.join(__dirname, 'brand-exe.mjs'), mainExe, path.join(appRoot, 'assets', 'logo.ico')]);
@@ -623,13 +461,8 @@ function packageWindows() {
     '@echo off',
     'setlocal',
     'chcp 65001 >nul',
-    // Prefer the branded host; fall back only if rename failed in packaging.
-    'if exist "%~dp0runtime\\OpenBrowser.exe" (',
-    '  start "" "%~dp0runtime\\OpenBrowser.exe"',
-    '  exit /b 0',
-    ')',
-    'for %%F in ("%~dp0runtime\\*.exe") do (',
-    '  start "" "%%~fF"',
+    'if exist "%~dp0runtime\\EnvKing.exe" (',
+    '  start "" "%~dp0runtime\\EnvKing.exe"',
     '  exit /b 0',
     ')',
     'echo Runtime executable was not found.',
@@ -639,23 +472,19 @@ function packageWindows() {
   ].join('\r\n'));
 
   writeText(path.join(packageRoot, '运行说明.txt'), [
-    'OpenBrowser Windows 便携版',
+    'Env King Windows 便携版',
     '',
     '1. 解压完整压缩包，不要只复制单个 EXE。',
     '2. 双击 START.cmd 启动。',
-    '3. 本目录 runtime 内含 OpenBrowser 桌面主机与 Chromium 组件。',
-    bundleKernelVariantEnabled()
-      ? '4. 本 Windows x64 包已内置独立内核（kernels/windows-x64）；内核缺失时可下载 Google Chrome Stable 正式包。默认不会回退本机浏览器，如需回退请在“本地设置”手动选择并开启。'
-      : '4. 本 Windows x64 包未启用内核变体；内核缺失时会下载 Google Chrome Stable 正式包，也可在“本地设置”选择自定义 Chromium。',
-    '5. 环境数据默认保存在当前 Windows 用户的 AppData\\Roaming\\openbrowser 中；也可在“本地设置”修改。',
-    '6. 请勿把 Cookies、代理密码或浏览器 Profile 上传到 GitHub。',
-    '',
-    '本便携包不包含任何第三方商业浏览器二进制。',
+    '3. 本便携版仅包含标准 Electron 桌面管理器与经签名校验的 WinInspect 辅助组件，不含 Wayfern / OpenBrowser-148 等第三方定制内核。',
+    '4. 请在本机安装官方 Google Chrome Stable、Chrome for Testing 或经校验的 Chromium。',
+    '5. 环境数据默认保存在用户应用数据目录中；也可在“本地设置”修改，但禁止指向日常 Chrome 默认配置目录。',
+    '6. 请勿把 Cookies、代理密码或浏览器 Profile 上传到公开仓库。',
     '',
   ].join('\r\n'));
 
   packageWindowsInstaller(packageRoot);
-  console.log('Windows installer payload: ' + packageRoot);
+  console.log('Windows portable payload: ' + packageRoot);
 }
 
 function readProductVersion() {

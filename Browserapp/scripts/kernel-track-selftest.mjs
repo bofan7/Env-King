@@ -33,24 +33,14 @@ const ok = (name, cond) => {
   ok('report has officialStable version string', typeof report.officialStable === 'string' && report.officialStable.length > 0);
   ok('report officialMilestone is a positive integer', Number.isInteger(report.officialMilestone) && report.officialMilestone > 100);
 
-  // Test 2: Local inventory detection
-  ok('local inventory detected codebase constant', report.local && report.local.codeConstant === '148.0.7778.165');
-  ok('local inventory detected seeds', report.local.seeds && typeof report.local.seeds === 'object');
-  ok('macos-x64 seed detected', Boolean(report.local.seeds['macos-x64']));
-  ok('windows-x64 seed detected', Boolean(report.local.seeds['windows-x64']));
-  ok('macos-arm64 seed detected', Boolean(report.local.seeds['macos-arm64']));
+  // Test 2: Zero-bundled-kernel inventory detection
+  ok('local inventory detected bundledSeedsRemoved', report.local && report.local.bundledSeedsRemoved === true);
+  ok('local inventory contains zero legacy bundled seeds', report.local.seeds && Object.keys(report.local.seeds).length === 0);
 
-  // Test 3: Diff analysis
-  ok('diffs array is populated', Array.isArray(report.diffs) && report.diffs.length >= 3);
-  const codeDiff = report.diffs.find((d) => d.component.includes('Code Constant'));
-  ok('code constant diff exists', Boolean(codeDiff));
-  ok('code constant local version is 148.0.7778.165', codeDiff.localVersion === '148.0.7778.165');
-  ok('code constant delta is negative (behind)', codeDiff.milestoneDelta < 0);
-  ok('code constant status is BEHIND', codeDiff.status === 'BEHIND');
-  ok('code constant risk is evaluated', ['HIGH', 'MEDIUM', 'LOW'].includes(codeDiff.risk));
+  // Test 3: Remote CfT / ChromiumDash populated
+  ok('diffs array exists (empty when no legacy bundled seeds remain)', Array.isArray(report.diffs));
 
   // Test 4: Caching behavior
-  // A second call without force should hit cache
   const reportCached = await trackKernelVersions({ force: false });
   ok('subsequent execution hits cache', reportCached.fromCache === true);
 
@@ -63,7 +53,7 @@ const ok = (name, cond) => {
 
   // Test 6: Baseline path resolver and baseline loading
   const resolvedBase = resolveBaselinePath();
-  ok('resolveBaselinePath returns valid path string', typeof resolvedBase === 'string' && resolvedBase.endsWith('kernel-track-baseline.json'));
+  ok('resolveBaselinePath returns valid path string', typeof resolvedBase === 'string' && resolvedBase.endsWith('baseline.json'));
   ok('baseline evaluation exists in CI report', Boolean(reportCI.baseline && reportCI.baseline.exists));
   ok('baseline evaluation reports sync when matching repository baseline', reportCI.baselineDrift && reportCI.baselineDrift.hasDrift === false);
 
@@ -76,10 +66,8 @@ const ok = (name, cond) => {
       benchmark: {
         officialStable: '120.0.6099.109',
         officialMilestone: 120,
-        wayfernStable: '120.0.6099.100',
       },
       local: {
-        codeConstant: '148.0.7778.165',
         seeds: {},
       },
     }, null, 2),
@@ -93,7 +81,7 @@ const ok = (name, cond) => {
 
     // Test 8: Issue body and Markdown summary formatting
     const issueBody = formatIssueBody(driftReport);
-    ok('formatIssueBody outputs markdown with alert header', typeof issueBody === 'string' && issueBody.includes('🚨 OpenBrowser 内核版本漂移通知'));
+    ok('formatIssueBody outputs markdown with alert header', typeof issueBody === 'string' && issueBody.includes('Env King 浏览器版本追踪通知'));
     ok('formatIssueBody includes drift details table', issueBody.includes('基线对比变更详情'));
 
     const summaryMd = formatMarkdownSummary(driftReport);

@@ -34,9 +34,9 @@ const __dirname = path.dirname(__filename);
 const appRoot = path.resolve(__dirname, '..');
 const kernelsRoot = path.join(appRoot, 'kernels');
 const repoRoot = path.resolve(appRoot, '..');
-const defaultCacheFile = path.join(kernelsRoot, 'meta', '.kernel-track-cache.json');
-const fallbackCacheFile = path.join(os.tmpdir(), 'openbrowser-kernel-track-cache.json');
-const defaultBaselineFile = path.join(kernelsRoot, 'meta', 'kernel-track-baseline.json');
+const defaultCacheFile = path.join(os.tmpdir(), 'envking-kernel-track-cache.json');
+const fallbackCacheFile = path.join(os.tmpdir(), 'envking-kernel-track-cache.json');
+const defaultBaselineFile = path.join(repoRoot, 'reports', 'kernel-track', 'baseline.json');
 const defaultCiOutputFile = path.join(repoRoot, 'reports', 'kernel-track', 'latest.json');
 
 const DEFAULT_TIMEOUT_MS = 8000;
@@ -50,7 +50,6 @@ const ENDPOINTS = {
   chromiumDashMac: SIMULATE_OUTAGE ? 'http://127.0.0.1:9/fail-mac' : 'https://chromiumdash.appspot.com/fetch_releases?channel=Stable&platform=Mac&num=1',
   chromiumDashWin: SIMULATE_OUTAGE ? 'http://127.0.0.1:9/fail-win' : 'https://chromiumdash.appspot.com/fetch_releases?channel=Stable&platform=Windows&num=1',
   chromiumDashLinux: SIMULATE_OUTAGE ? 'http://127.0.0.1:9/fail-linux' : 'https://chromiumdash.appspot.com/fetch_releases?channel=Stable&platform=Linux&num=1',
-  wayfern: SIMULATE_OUTAGE ? 'http://127.0.0.1:9/fail-wf' : 'https://donutbrowser.com/wayfern.json',
 };
 
 /**
@@ -150,17 +149,13 @@ export function createBaselinePayload(report) {
       officialStable: report.officialStable || null,
       officialMilestone: report.officialMilestone || null,
       cftStable: report.remote?.cft?.Stable?.version || null,
-      wayfernStable: report.remote?.wayfern?.version || null,
       chromiumDash: Object.fromEntries(
         Object.entries(report.remote?.chromiumDash || {}).map(([p, d]) => [p, d.version])
       ),
     },
     local: {
       codeConstant: report.local?.codeConstant || null,
-      kernelsMetaWayfern: report.local?.kernelsMetaWayfern || null,
-      seeds: Object.fromEntries(
-        Object.entries(report.local?.seeds || {}).map(([s, d]) => [s, d.version])
-      ),
+      seeds: {},
     },
   };
 }
@@ -298,43 +293,11 @@ function compareVersions(vA, vB) {
  * Inventory local repository kernel definitions.
  */
 async function inspectLocalKernels() {
-  const local = {
+  return {
     codeConstant: null,
-    kernelsMetaWayfern: null,
+    bundledSeedsRemoved: !fs.existsSync(kernelsRoot),
     seeds: {},
   };
-
-  // 1. Read constant from Browserapp/automation/browser-kernel.js
-  try {
-    const code = await fsp.readFile(path.join(appRoot, 'automation', 'browser-kernel.js'), 'utf8');
-    const m = code.match(/const\s+OPENBROWSER_KERNEL_VERSION\s*=\s*['"]([^'"]+)['"]/);
-    if (m) local.codeConstant = m[1];
-  } catch (_) {}
-
-  // 2. Read kernels/meta/wayfern.json
-  try {
-    const wfRaw = await fsp.readFile(path.join(kernelsRoot, 'meta', 'wayfern.json'), 'utf8');
-    const wf = JSON.parse(wfRaw);
-    if (wf?.version) local.kernelsMetaWayfern = wf.version;
-  } catch (_) {}
-
-  // 3. Scan kernels/*/kernel.json
-  const candidateDirs = ['macos-x64', 'windows-x64', 'macos-arm64', 'chrome-stable'];
-  for (const dir of candidateDirs) {
-    const kPath = path.join(kernelsRoot, dir, 'kernel.json');
-    try {
-      if (fs.existsSync(kPath)) {
-        const kData = JSON.parse(await fsp.readFile(kPath, 'utf8'));
-        local.seeds[dir] = {
-          version: kData.version || null,
-          platform: kData.platform || dir,
-          binary: kData.binary || null,
-        };
-      }
-    } catch (_) {}
-  }
-
-  return local;
 }
 
 /**
@@ -350,7 +313,6 @@ async function fetchRemoteVersions(force = false, ttlMs = DEFAULT_CACHE_TTL_MS, 
   const results = {
     cft: null,
     chromiumDash: {},
-    wayfern: null,
     errors: {},
   };
 
@@ -382,13 +344,6 @@ async function fetchRemoteVersions(force = false, ttlMs = DEFAULT_CACHE_TTL_MS, 
     }
   }));
 
-  // Query Wayfern upstream vendor feed
-  try {
-    results.wayfern = await fetchWithRetry(ENDPOINTS.wayfern);
-  } catch (err) {
-    results.errors.wayfern = err.message;
-  }
-
   await saveCache(cachePath, results);
   return { data: results, fromCache: false, cachePath };
 }
@@ -417,7 +372,6 @@ export async function trackKernelVersions(options = {}) {
   const cftStable = remote.cft?.channels?.Stable?.version || null;
   const dashMacStable = remote.chromiumDash?.Mac?.version || null;
   const dashWinStable = remote.chromiumDash?.Windows?.version || null;
-  const wayfernStable = remote.wayfern?.version || null;
 
   // Primary upstream reference is Chrome Stable (from CfT or Dash)
   const officialStable = cftStable || dashMacStable || dashWinStable;
@@ -425,53 +379,6 @@ export async function trackKernelVersions(options = {}) {
 
   // Build comparisons
   const diffs = [];
-
-  // Compare Code Constant
-  if (local.codeConstant && officialStable) {
-    const lParsed = parseVersion(local.codeConstant);
-    const rParsed = parseVersion(officialStable);
-    const deltaMilestones = lParsed && rParsed ? (lParsed.major - rParsed.major) : null;
-    diffs.push({
-      component: 'Code Constant (browser-kernel.js)',
-      localVersion: local.codeConstant,
-      remoteVersion: officialStable,
-      milestoneDelta: deltaMilestones,
-      status: deltaMilestones === 0 ? 'UP_TO_DATE' : (deltaMilestones < 0 ? 'BEHIND' : 'AHEAD'),
-      risk: Math.abs(deltaMilestones || 0) >= 4 ? 'HIGH' : (Math.abs(deltaMilestones || 0) > 0 ? 'MEDIUM' : 'LOW'),
-    });
-  }
-
-  // Compare Seeds
-  for (const [seedName, seedInfo] of Object.entries(local.seeds)) {
-    if (seedInfo.version && officialStable) {
-      const lParsed = parseVersion(seedInfo.version);
-      const rParsed = parseVersion(officialStable);
-      const deltaMilestones = lParsed && rParsed ? (lParsed.major - rParsed.major) : null;
-      diffs.push({
-        component: `Seed: ${seedName}`,
-        localVersion: seedInfo.version,
-        remoteVersion: officialStable,
-        milestoneDelta: deltaMilestones,
-        status: deltaMilestones === 0 ? 'UP_TO_DATE' : (deltaMilestones < 0 ? 'BEHIND' : 'AHEAD'),
-        risk: Math.abs(deltaMilestones || 0) >= 4 ? 'HIGH' : (Math.abs(deltaMilestones || 0) > 0 ? 'MEDIUM' : 'LOW'),
-      });
-    }
-  }
-
-  // Compare Wayfern local vs remote
-  if (local.kernelsMetaWayfern && wayfernStable) {
-    const lParsed = parseVersion(local.kernelsMetaWayfern);
-    const rParsed = parseVersion(wayfernStable);
-    const deltaMilestones = lParsed && rParsed ? (lParsed.major - rParsed.major) : null;
-    diffs.push({
-      component: 'Vendor: Wayfern Seed vs Remote Feed',
-      localVersion: local.kernelsMetaWayfern,
-      remoteVersion: wayfernStable,
-      milestoneDelta: deltaMilestones,
-      status: deltaMilestones === 0 ? 'UP_TO_DATE' : (deltaMilestones < 0 ? 'BEHIND' : 'AHEAD'),
-      risk: Math.abs(deltaMilestones || 0) >= 2 ? 'MEDIUM' : 'LOW',
-    });
-  }
 
   const networkError = Boolean(!officialStable && remote.errors && Object.keys(remote.errors).length > 0);
 
@@ -484,7 +391,6 @@ export async function trackKernelVersions(options = {}) {
     remote: {
       cft: remote.cft?.channels || null,
       chromiumDash: remote.chromiumDash || null,
-      wayfern: remote.wayfern ? { version: remote.wayfern.version, downloads: remote.wayfern.downloads } : null,
       errors: Object.keys(remote.errors || {}).length ? remote.errors : null,
     },
     local,
@@ -580,10 +486,6 @@ function formatHumanReport(report) {
       lines.push(`    ${p.padEnd(8)}: ${d.version} (M${d.milestone})`);
     }
   }
-  if (report.remote.wayfern) {
-    lines.push(`  Upstream Vendor (Wayfern):`);
-    lines.push(`    Latest Version: ${report.remote.wayfern.version}`);
-  }
   if (report.remote.errors) {
     lines.push(`  Warnings/Errors in remote queries:`);
     for (const [k, e] of Object.entries(report.remote.errors)) {
@@ -592,13 +494,8 @@ function formatHumanReport(report) {
   }
   lines.push('');
 
-  lines.push('--- [2] Local Repository Kernel Inventory ---');
-  lines.push(`  Codebase Constant (OPENBROWSER_KERNEL_VERSION): ${report.local.codeConstant || 'not detected'}`);
-  lines.push(`  Vendor Meta (kernels/meta/wayfern.json):         ${report.local.kernelsMetaWayfern || 'not detected'}`);
-  lines.push(`  Integrated Seeds:`);
-  for (const [dir, item] of Object.entries(report.local.seeds)) {
-    lines.push(`    ${dir.padEnd(16)}: ${item.version || 'unversioned'} (${item.binary || 'binary'})`);
-  }
+  lines.push('--- [2] Local Repository Browser Policy ---');
+  lines.push(`  Bundled third-party seeds removed: ${report.local?.bundledSeedsRemoved ? 'YES' : 'NO'}`);
   lines.push('');
 
   lines.push('--- [3] Discrepancy & Risk Matrix ---');
@@ -627,16 +524,7 @@ function formatHumanReport(report) {
   }
 
   lines.push('--- [5] Architectural Assessment ---');
-  const maxLag = Math.min(...report.diffs.map((d) => d.milestoneDelta || 0));
-  if (maxLag <= -4) {
-    lines.push(`  [ALERT] Local kernel lag is significant (${maxLag} major versions behind official Stable).`);
-    lines.push('  Detection vectors (BotGuard, DataDome, Cloudflare) may flag User-Agent / BoringSSL TLS discrepancies.');
-    lines.push('  Recommendation: Schedule scheduled kernel sync via GitHub Actions and prepare updated Wayfern seed.');
-  } else if (maxLag < 0) {
-    lines.push(`  [NOTICE] Local kernel is ${Math.abs(maxLag)} milestone(s) behind current Stable. Normal release gap.`);
-  } else {
-    lines.push('  [OK] Local kernel version aligns with official Stable.');
-  }
+  lines.push('  [OK] Standard-browser-only policy active (Google Chrome Stable / Chrome for Testing / Chromium).');
   lines.push('========================================================================\n');
   return lines.join('\n');
 }
@@ -665,10 +553,7 @@ export function formatMarkdownSummary(report) {
 
   lines.push(`- **Timestamp**: \`${report.timestamp}\``);
   lines.push(`- **Official Chrome Stable**: \`${report.officialStable || 'N/A'}\` (M${report.officialMilestone || '?'})`);
-  lines.push(`- **Local Built-in Version**: \`${report.local?.codeConstant || 'N/A'}\``);
-  if (report.remote?.wayfern?.version) {
-    lines.push(`- **Upstream Wayfern Feed**: \`${report.remote.wayfern.version}\``);
-  }
+  lines.push(`- **Bundled Third-Party Seeds**: \`Removed (standard browsers only)\``);
   lines.push('');
 
   if (report.baselineDrift) {
@@ -709,16 +594,12 @@ export function formatMarkdownSummary(report) {
  */
 export function formatIssueBody(report) {
   const lines = [];
-  lines.push('## 🚨 OpenBrowser 内核版本漂移通知 (Kernel Version Drift)');
+  lines.push('## Env King 浏览器版本追踪通知 (Browser Version Drift)');
   lines.push('');
-  lines.push('> 自动化检测发现 Chromium 官方发布源或上游厂商 Wayfern 存在新版本，或本地内核配置与已登记基线发生漂移。');
+  lines.push('> 自动化检测发现 Google Chrome / Chromium 官方发布源存在新版本，或与本地已登记基线发生漂移。');
   lines.push('');
   lines.push(`- **检测时间**：\`${report.timestamp}\``);
   lines.push(`- **官方 Chrome Stable 基准**：\`${report.officialStable || 'N/A'}\` (M${report.officialMilestone || '?'})`);
-  lines.push(`- **本地主要内置版本**：\`${report.local?.codeConstant || 'N/A'}\``);
-  if (report.remote?.wayfern?.version) {
-    lines.push(`- **上游 Wayfern 最新版本**：\`${report.remote.wayfern.version}\``);
-  }
   lines.push('');
 
   if (report.baselineDrift?.changes?.length) {
@@ -746,13 +627,11 @@ export function formatIssueBody(report) {
   lines.push('');
 
   lines.push('### 🛠️ 处置建议与安全原则');
-  lines.push('1. **保持人工升级门禁**：严禁全自动无人值守替换生产内核。升级需经过 `libskit` 钩子、CDP 注入与反指纹测试。');
-  lines.push('2. **评估版本对齐**：核验 `Browserapp/automation/fingerprint.js` 中的 User-Agent 与 Client Hints 生成区间，避免指纹特征早于或远落后内核。');
-  lines.push('3. **核对独立内核构建**：确认上游 Wayfern 是否已提供对应平台架构的独立内核。');
-  lines.push('4. **更新基线**：如确认本次变更已处理或接受，可更新 `kernels/meta/kernel-track-baseline.json` 消除本告警。');
+  lines.push('1. **保持官方源校验**：仅使用官方 Google Chrome Stable、Chrome for Testing 或经完整性校验的 Chromium 构建。');
+  lines.push('2. **保持用户配置隔离**：严禁共享宿主日常浏览器 User Data 目录，严禁自动下载第三方定制内核。');
   lines.push('');
   lines.push('---');
-  lines.push(`*Generated by OpenBrowser Kernel Tracker CI pipeline (commit: ${process.env.GITHUB_SHA || 'local'})*`);
+  lines.push(`*Generated by Env King Browser Version Tracker CI pipeline (commit: ${process.env.GITHUB_SHA || 'local'})*`);
   return lines.join('\n');
 }
 

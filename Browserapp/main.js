@@ -2547,13 +2547,18 @@ async function stopAllForQuit() {
           expectedUserDataDir: item.root || null,
           expectedProfileId: id,
           expectedCreationTimeMs: item.processCreationTimeMs || null,
-          requireCreationTime: Boolean(item.processCreationTimeMs),
-          requireUserDataDir: Boolean(item.root),
+          requireCreationTime: true,
+          requireUserDataDir: true,
         }).catch(() => {});
       }
       if (item?.root) {
         // Synchronous helper: one root failing must not skip the rest of `remaining`.
-        try { terminateProcessesUsingProfile(item.root); } catch (error) {
+        try {
+          terminateProcessesUsingProfile(item.root, {
+            expectedExecutables: [item.launchBinary || item.browser?.path].filter(Boolean),
+            minCreationTimeMs: item.processCreationTimeMs || null,
+          });
+        } catch (error) {
           errors.push(`profile-cleanup ${id}: ${String(error?.message || error)}`);
         }
       }
@@ -2565,19 +2570,31 @@ async function stopAllForQuit() {
 function beginQuitCleanup() {
   if (quitCleanupPromise) return quitCleanupPromise;
   quitting = true;
+  const tQuit0 = Date.now();
   destroyTray();
   const cloud = localSettingsCache?.cloud || {};
   // Not stopped until stopAllForQuit proves it, so a thrown stop cannot pass the backup gate.
   let stopResult = { stopped: false, remaining: [], errors: [] };
   // Each phase swallows its own failure so later cleanup and app.quit() still run.
   const runStep = async (label, step) => {
+    const tStep0 = Date.now();
     try { await step(); } catch (error) {
       console.warn(`OpenBrowser quit ${label} failed:`, error?.message || error);
+    } finally {
+      if (process.env.ENV_KING_PERF_TIMING === '1') {
+        console.log(`[envking-timing] quit-step=${label.replace(/\s+/g, '-')}:${Date.now() - tStep0}`);
+      }
     }
   };
   quitCleanupPromise = Promise.resolve()
-    .then(() => runStep('browser stop', async () => { stopResult = await stopAllForQuit(); }))
+    .then(() => runStep('browser stop', async () => {
+      stopResult = await stopAllForQuit();
+      if (process.env.ENV_KING_PERF_TIMING === '1') {
+        console.log(`[envking-timing] quit-browser-stop=${Date.now() - tQuit0}`);
+      }
+    }))
     .then(() => runStep('engine flush', () => engine?.flushPersistence?.()))
+    .then(() => runStep('sqlite close', () => engine?.sqliteStore?.close?.()))
     // A settings change made moments before quitting may still be inside the
     // quiet period; write it out before the process goes away.
     .then(() => runStep('settings flush', () => localSettingsWriter.flushNow()))
@@ -2604,7 +2621,12 @@ function beginQuitCleanup() {
         } catch (_) {}
       }
     })
-    .finally(() => app.quit());
+    .finally(() => {
+      if (process.env.ENV_KING_PERF_TIMING === '1') {
+        console.log(`[envking-timing] quit-cleanup-done=${Date.now() - tQuit0}`);
+      }
+      app.quit();
+    });
   return quitCleanupPromise;
 }
 

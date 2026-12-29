@@ -66,8 +66,8 @@ function managedBrowserKillOptions(itemOrBrowser, root, launchBinary = null) {
     expectedUserDataDir: root || itemOrBrowser?.root || null,
     expectedProfileId: itemOrBrowser?.profile?.id || itemOrBrowser?.id || null,
     expectedCreationTimeMs: itemOrBrowser?.processCreationTimeMs || null,
-    requireCreationTime: Boolean(itemOrBrowser?.processCreationTimeMs),
-    requireUserDataDir: Boolean(root || itemOrBrowser?.root),
+    requireCreationTime: true,
+    requireUserDataDir: true,
   };
 }
 

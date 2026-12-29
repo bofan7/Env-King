@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
-  <title>OpenBrowser</title>
+  <title>Env King</title>
   <script src="i18n.js?v=20260720-aqua"></script>
   <link rel="icon" type="image/png" href="assets/logo-pixel.png?v=20261002-flat">
   <link rel="stylesheet" href="assets/fonts/pixelify-sans.css?v=20260720-ark">
@@ -22,7 +22,7 @@
 <body>
   <div class="app-shell">
     <aside class="sidebar">
-      <div class="brand"><div class="logo"><img src="assets/logo-pixel.png?v=20261002-flat" alt="OpenBrowser"></div><div><strong>OpenBrowser</strong><small data-i18n="app.brand.sub">LOCAL WORKSPACE</small></div></div>
+      <div class="brand"><div class="logo"><img src="assets/logo-pixel.png?v=20261002-flat" alt="Env King"></div><div><strong>Env King</strong><small data-i18n="app.brand.sub">LOCAL WORKSPACE</small></div></div>
       <button class="new-browser" id="quick-create"><i data-lucide="plus" aria-hidden="true"></i><span data-i18n="nav.newBrowser">新建浏览器</span></button>
       <nav>
         <button class="nav active" data-view="profiles"><i data-lucide="layers-3"></i><span data-i18n="nav.profiles">环境管理</span></button>
@@ -139,12 +139,12 @@
         <section class="view" id="view-profile-editor">
           <div class="profile-editor-head">
             <button class="editor-back" id="editor-back" type="button">‹ 返回</button>
-            <div><h2>修改环境 <span id="editor-profile-id"></span></h2><p>管理账号、网络、指纹与启动设置</p></div>
+            <div><h2>修改环境 <span id="editor-profile-id"></span></h2><p>管理账号、网络、浏览器与启动设置</p></div>
           </div>
           <div class="editor-tabs" role="tablist">
             <button class="active" type="button" data-editor-tab="basic">平台账号配置</button>
             <button type="button" data-editor-tab="proxy">代理配置</button>
-            <button type="button" data-editor-tab="privacy">指纹配置</button>
+            <button type="button" data-editor-tab="privacy">浏览器设置</button>
             <button type="button" data-editor-tab="advanced">偏好设置</button>
           </div>
           <div class="environment-editor">
@@ -318,42 +318,32 @@
               <section class="editor-panel" data-editor-panel="privacy">
                 <div class="editor-section-card">
                   <div class="editor-card-header">
-                    <div class="editor-card-title">操作系统与浏览器</div>
-                    <div class="editor-card-desc">选择系统标识及 User-Agent</div>
+                    <div class="editor-card-title">标准浏览器与隔离策略</div>
+                    <div class="editor-card-desc">Env King 仅使用官方标准 Chrome / Chromium 与独立用户数据目录；不进行设备指纹篡改</div>
                   </div>
-                  <div class="form-two">
-                    <label>操作系统
-                      <select id="editor-os">
-                        <option value="Windows">Windows</option>
-                        <option value="macOS">macOS</option>
-                        <option value="Linux">Linux</option>
-                        <option value="Android">Android</option>
-                      </select>
-                    </label>
-                    <label class="check-row" style="margin-top:24px"><input id="editor-refresh-fingerprint" type="checkbox"> 每次打开自动刷新随机指纹</label>
-                  </div>
-                  <label>User-Agent
-                    <textarea id="editor-user-agent" rows="2" placeholder="留空 = 按环境 ID 自动生成真实对应系统的 UA"></textarea>
-                  </label>
-                  <div class="ua-tools">
-                    <button type="button" class="outline" id="editor-ua-generate">按系统生成 UA</button>
-                    <button type="button" class="outline" id="editor-ua-random">随机 UA</button>
-                    <button type="button" class="outline" id="editor-ua-clear">跟随自动</button>
-                    <label class="ua-ver">Chrome 主版本 <input id="editor-ua-chrome-major" type="number" min="100" max="200" placeholder="自动" data-i18n-placeholder="common.auto" style="width:72px"></label>
-                  </div>
-                  <pre class="ua-meta-preview" id="editor-ua-meta" hidden></pre>
+                  <p class="network-mode-hint">本工作区默认运行标准可信内核并保留 Chromium 默认安全沙箱；Canvas、WebGL、Audio 与硬件信息均保持浏览器真实只读输出。</p>
+                </div>
+
+                <div hidden data-legacy-spoof-disabled="1">
+                  <select id="editor-os"><option value="Windows" selected>Windows</option></select>
+                  <input id="editor-refresh-fingerprint" type="checkbox">
+                  <textarea id="editor-user-agent"></textarea>
+                  <button type="button" id="editor-ua-generate"></button>
+                  <button type="button" id="editor-ua-random"></button>
+                  <button type="button" id="editor-ua-clear"></button>
+                  <input id="editor-ua-chrome-major" type="number">
+                  <pre id="editor-ua-meta" hidden></pre>
                 </div>
 
                 <div class="editor-section-card">
                   <div class="editor-card-header">
-                    <div class="editor-card-title">语言与区域</div>
-                    <div class="editor-card-desc">根据代理出口设置语言，或使用固定语言</div>
+                    <div class="editor-card-title">语言偏好</div>
+                    <div class="editor-card-desc">设置浏览器启动语言参数</div>
                   </div>
                   <div class="form-two">
-                    <label><span data-i18n="editor.langMode">语言生成策略</span>
+                    <label><span data-i18n="editor.langMode">语言策略</span>
                       <select id="editor-language-mode" class="language-mode-select">
-                        <option value="ip" selected data-i18n="editor.lang.ip">基于出口 IP 所在地（如日本→日语）</option>
-                        <option value="system" data-i18n="editor.lang.system">系统真实</option>
+                        <option value="system" selected data-i18n="editor.lang.system">系统真实</option>
                         <option value="en-US">English (US)</option>
                         <option value="en-GB">English (UK)</option>
                         <option value="zh-CN">中文（简体）</option>
@@ -369,9 +359,10 @@
                         <option value="pt-BR">Português (BR)</option>
                         <option value="ru-RU">Русский</option>
                         <option value="ar-SA">العربية</option>
+                        <option value="ip" data-i18n="editor.lang.ip">跟随网络区域提示</option>
                       </select>
                     </label>
-                    <label><span data-i18n="editor.lang.fallback">首选语言（IP 检测回退）</span>
+                    <label><span data-i18n="editor.lang.fallback">备用语言</span>
                       <select id="editor-language">
                         <option value="en-US">English (US)</option>
                         <option value="zh-CN">中文（简体）</option>
@@ -390,125 +381,72 @@
                       </select>
                     </label>
                   </div>
-                  <p class="network-mode-hint" data-i18n="editor.lang.hint">选「基于出口 IP」时：系统优先检测节点出口国家（如 JP → ja-JP，US → en-US）。当节点不可用或检测超时，回退至下方首选语言。</p>
                   <input type="hidden" id="editor-ui-language" value="profile">
-                  <input type="checkbox" id="editor-lang-from-ip" checked hidden>
-                </div>
-                <div class="editor-section-card">
-                  <div class="editor-card-header">
-                    <div class="editor-card-title">时区与位置</div>
-                    <div class="editor-card-desc">设置出口时区、位置及 WebRTC 连接方式</div>
-                  </div>
-                  <div class="form-two">
-                    <label>出口时区
-                      <div class="field-inline-group">
-                        <select id="editor-timezone-mode"><option value="ip">基于出口 IP</option><option value="real">系统真实</option><option value="custom">自定义</option></select>
-                        <input id="editor-timezone" placeholder="例如：Asia/Shanghai">
-                      </div>
-                    </label>
-                    <label>WebRTC 防泄露
-                      <select id="editor-webrtc"><option value="proxy">替换（仅代理）</option><option value="real">真实直通</option><option value="disabled">完全禁用</option></select>
-                    </label>
-                  </div>
-                  <div class="form-two" style="margin-top:12px">
-                    <div class="editor-field-group">
-                      <label for="editor-geo-mode">地理位置模拟</label>
-                      <div class="field-inline-group">
-                        <select id="editor-geo-mode"><option value="ip">基于出口 IP</option><option value="prompt">询问</option><option value="disabled">禁用</option><option value="custom">自定义</option></select>
-                        <label class="check-row" style="margin:0"><input id="editor-geo-from-ip" type="checkbox" checked> 基于 IP 自动生成坐标</label>
-                      </div>
-                    </div>
-                  </div>
-                  <div class="form-three geo-custom" style="margin-top:12px"><label>纬度<input id="editor-latitude" type="number" step="0.000001" min="-90" max="90"></label><label>经度<input id="editor-longitude" type="number" step="0.000001" min="-180" max="180"></label><label>精度（米）<input id="editor-accuracy" type="number" min="1" max="100000" value="100"></label></div>
+                  <input type="checkbox" id="editor-lang-from-ip" hidden>
                 </div>
 
                 <div class="editor-section-card">
                   <div class="editor-card-header">
-                    <div class="editor-card-title">显示设置</div>
-                    <div class="editor-card-desc">屏幕分辨率、窗口尺寸、像素比与系统默认字体</div>
+                    <div class="editor-card-title">显示与窗口尺寸</div>
+                    <div class="editor-card-desc">配置标准浏览器启动窗口尺寸与网络 WebRTC 策略</div>
                   </div>
                   <div class="form-two">
-                    <label>视口分辨率
+                    <label>窗口尺寸
                       <div class="field-inline-group">
                         <select id="editor-resolution"><option value="1280x820">1280 × 820</option><option value="1366x768">1366 × 768</option><option value="1440x900">1440 × 900</option><option value="1920x1080">1920 × 1080</option><option value="custom">自定义</option></select>
                         <input id="editor-width" type="number" min="640" max="7680" placeholder="宽" style="max-width:80px">
                         <input id="editor-height" type="number" min="480" max="4320" placeholder="高" style="max-width:80px">
                       </div>
                     </label>
-                    <label>字体基线
-                      <div class="field-inline-group">
-                        <select id="editor-font-mode"><option value="default">系统默认</option><option value="custom">自定义字号</option></select>
-                        <input id="editor-font-size" type="number" min="9" max="36" value="16" style="max-width:80px">
-                      </div>
+                    <label>WebRTC 连接策略
+                      <select id="editor-webrtc"><option value="proxy">代理模式禁止非代理 UDP</option><option value="real">标准默认</option></select>
+                    </label>
+                  </div>
+                  <div class="form-two" style="margin-top:12px">
+                    <label>WebGPU 功能开关
+                      <select id="editor-webgpu"><option value="real">标准默认</option><option value="blocked">禁用 WebGPU</option></select>
+                    </label>
+                    <label>Do Not Track
+                      <select id="editor-dnt-mode"><option value="default">默认未设置</option><option value="on">开启 (1)</option><option value="off">关闭 (0)</option></select>
                     </label>
                   </div>
                 </div>
 
-                <div class="editor-section-card">
-                  <div class="editor-card-header">
-                    <div class="editor-card-title">硬件与渲染</div>
-                    <div class="editor-card-desc">设置图形、音频、设备及传感器行为</div>
-                  </div>
-                  <div class="privacy-grid">
-                    <label title="真实机型：CPU 核数、内存、GPU、屏幕与像素比取自同一台真实机器，避免出现现实中不存在的硬件组合">设备档案<select id="editor-device-profile"><option value="persona">真实机型</option><option value="default">独立随机</option></select></label>
-                    <label>Canvas 噪声<select id="editor-canvas"><option value="noise">随机混淆</option><option value="real">真实直通</option><option value="blocked">阻断关闭</option></select></label>
-                    <label>WebGL 图像<select id="editor-webgl"><option value="noise">随机混淆</option><option value="real">真实直通</option><option value="blocked">阻断关闭</option></select></label>
-                    <label>WebGL 元数据<select id="editor-webgl-meta"><option value="noise">随机混淆</option><option value="real">真实直通</option><option value="blocked">阻断关闭</option></select></label>
-                    <label>WebGPU 拓扑<select id="editor-webgpu"><option value="webgl">基于 WebGL</option><option value="real">真实直通</option><option value="blocked">禁用</option></select></label>
-                    <label>AudioContext<select id="editor-audio"><option value="noise">随机混淆</option><option value="real">真实直通</option><option value="muted">静音阻断</option></select></label>
-                    <label>媒体设备<select id="editor-media"><option value="noise">随机模拟</option><option value="real">真实直通</option><option value="blocked">阻断关闭</option></select></label>
-                    <label>设备枚举<select id="editor-media-devices"><option value="">跟随媒体设备</option><option value="noise">随机模拟</option><option value="real">真实直通</option><option value="empty">空设备列表</option></select></label>
-                    <label>电池状态<select id="editor-battery"><option value="noise">随机模拟</option><option value="real">真实直通</option><option value="blocked">阻断关闭</option></select></label>
-                    <label>蓝牙适配器<select id="editor-bluetooth"><option value="real">真实直通</option><option value="blocked">阻断关闭</option></select></label>
-                    <label>ClientRects<select id="editor-client-rects"><option value="noise">随机微扰</option><option value="real">真实直通</option></select></label>
-                    <label>SpeechVoices<select id="editor-speech"><option value="noise">随机模拟</option><option value="real">真实直通</option><option value="blocked">阻断关闭</option></select></label>
-                    <label>CPU 核心数<select id="editor-cores"><option value="">自动</option><option value="0">真实</option><option value="2">2 核心</option><option value="4">4 核心</option><option value="6">6 核心</option><option value="8">8 核心</option><option value="10">10 核心</option><option value="12">12 核心</option><option value="16">16 核心</option></select></label>
-                    <label>内存规格<select id="editor-memory"><option value="">自动</option><option value="0">真实</option><option value="2">2 GB</option><option value="4">4 GB</option><option value="6">6 GB</option><option value="8">8 GB</option></select></label>
-                    <label>设备名称模式<select id="editor-device-name-mode"><option value="noise">随机生成</option><option value="custom">自定义输入</option><option value="real">系统真实</option></select></label>
-                    <label>自定义设备名<input id="editor-device-name" placeholder="自定义设备名"></label>
-                    <label>Do Not Track<select id="editor-dnt-mode"><option value="default">默认未设置</option><option value="on">开启 (1)</option><option value="off">关闭 (0)</option></select></label>
-                  </div>
+                <div hidden data-legacy-spoof-disabled="1">
+                  <select id="editor-timezone-mode"><option value="real" selected>系统真实</option></select>
+                  <input id="editor-timezone">
+                  <select id="editor-geo-mode"><option value="prompt" selected>询问</option></select>
+                  <input id="editor-geo-from-ip" type="checkbox">
+                  <div class="form-three geo-custom"><input id="editor-latitude" type="number"><input id="editor-longitude" type="number"><input id="editor-accuracy" type="number" value="100"></div>
+                  <select id="editor-font-mode"><option value="default" selected>系统默认</option></select>
+                  <input id="editor-font-size" type="number" value="16">
+                  <select id="editor-device-profile"><option value="real" selected>real</option></select>
+                  <select id="editor-canvas"><option value="real" selected>real</option></select>
+                  <select id="editor-webgl"><option value="real" selected>real</option></select>
+                  <select id="editor-webgl-meta"><option value="real" selected>real</option></select>
+                  <select id="editor-audio"><option value="real" selected>real</option></select>
+                  <select id="editor-media"><option value="real" selected>real</option></select>
+                  <select id="editor-media-devices"><option value="" selected></option></select>
+                  <select id="editor-battery"><option value="real" selected>real</option></select>
+                  <select id="editor-bluetooth"><option value="real" selected>real</option></select>
+                  <select id="editor-client-rects"><option value="real" selected>real</option></select>
+                  <select id="editor-speech"><option value="real" selected>real</option></select>
+                  <select id="editor-cores"><option value="0" selected>0</option></select>
+                  <select id="editor-memory"><option value="0" selected>0</option></select>
+                  <select id="editor-device-name-mode"><option value="real" selected>real</option></select>
+                  <input id="editor-device-name">
+                  <select id="editor-stability-mode"><option value="off" selected>off</option></select>
+                  <input id="editor-stability-hamming" type="number" value="12">
+                  <input id="editor-stability-max-width" type="number" value="600">
+                  <input id="editor-stability-max-height" type="number" value="600">
+                  <input id="editor-stability-square" type="number" value="8">
+                  <textarea id="editor-stability-hosts"></textarea>
+                  <textarea id="editor-stability-skip-hosts"></textarea>
+                  <input id="editor-media-label-audio"><input id="editor-media-label-video"><input id="editor-media-label-output">
+                  <input id="editor-dnt" type="checkbox">
+                  <input id="editor-port-scan" type="checkbox"><input id="editor-port-scan-allow">
+                  <input id="editor-cf-optimize" type="checkbox">
                 </div>
-                <div class="advanced-card" style="margin-top:4px">
-                  <strong>站点稳定性</strong>
-                  <p class="network-mode-hint">高风险站点降低 Canvas/WebGL 噪声漂移；开启后「每次打开刷新指纹」在稳定性模式非关闭时不再生效。</p>
-                  <div class="form-two">
-                    <label>稳定性模式
-                      <select id="editor-stability-mode">
-                        <option value="auto">自动（命中列表时启用）</option>
-                        <option value="force">强制全局</option>
-                        <option value="off">关闭</option>
-                      </select>
-                    </label>
-                    <label>汉明阈值
-                      <input id="editor-stability-hamming" type="number" min="1" max="64" value="12">
-                    </label>
-                  </div>
-                  <div class="form-three">
-                    <label>采样最大宽<input id="editor-stability-max-width" type="number" min="64" max="4096" value="600"></label>
-                    <label>采样最大高<input id="editor-stability-max-height" type="number" min="64" max="4096" value="600"></label>
-                    <label>分块边长<input id="editor-stability-square" type="number" min="2" max="64" value="8"></label>
-                  </div>
-                  <label>高风险主机（可选，逗号/换行；空=内置默认）
-                    <textarea id="editor-stability-hosts" rows="2" placeholder="amazon.com, paypal.com"></textarea>
-                  </label>
-                  <label>跳过稳定性主机（可选）
-                    <textarea id="editor-stability-skip-hosts" rows="2" placeholder="sephora.com"></textarea>
-                  </label>
-                </div>
-                <div class="advanced-card">
-                  <strong>媒体设备标签（可选）</strong>
-                  <p class="network-mode-hint">留空则按环境种子生成；填写后固定设备名。</p>
-                  <div class="form-three">
-                    <label>麦克风<input id="editor-media-label-audio" maxlength="200" placeholder="例如 Built-in Microphone"></label>
-                    <label>摄像头<input id="editor-media-label-video" maxlength="200" placeholder="例如 FaceTime HD Camera"></label>
-                    <label>扬声器<input id="editor-media-label-output" maxlength="200" placeholder="例如 Speakers"></label>
-                  </div>
-                </div>
-                <label class="check-row"><input id="editor-dnt" type="checkbox" hidden> </label>
-                <label class="check-row"><input id="editor-port-scan" type="checkbox"> 端口扫描保护 — 阻止网站探测本机端口</label>
-                <label>允许被扫描的端口（可选，逗号分隔）<input id="editor-port-scan-allow" placeholder="例如：4000,4001（1–65535）"></label>
-                <label class="check-row"><input id="editor-cf-optimize" type="checkbox" checked> Cloudflare 验证优化 — 减少五秒盾卡住（可能略增被识别概率）</label>
               </section>
               <section class="editor-panel" data-editor-panel="advanced">
                 <h3>偏好设置</h3>
@@ -991,7 +929,7 @@
         <section class="view" id="view-logs">
           <div class="retro-log-window">
             <div class="retro-log-titlebar">
-              <div class="retro-log-title"><i data-lucide="scroll-text" aria-hidden="true"></i><strong>操作日志</strong><span>OPENBROWSER.LOG</span></div>
+              <div class="retro-log-title"><i data-lucide="scroll-text" aria-hidden="true"></i><strong>操作日志</strong><span>ENVKING.LOG</span></div>
               <button class="outline" id="clear-logs" type="button"><i data-lucide="trash-2" aria-hidden="true"></i>清空日志</button>
             </div>
             <div class="log-runtime-note"><i data-lucide="folder-cog" aria-hidden="true"></i><span>真实 Chrome / Edge 独立用户目录</span></div>
@@ -1018,7 +956,7 @@
   <div class="local-status-row">
     <i class="local-status-dot" aria-hidden="true"></i>
     <div>
-      <strong>OpenBrowser</strong>
+      <strong>Env King</strong>
       <small id="sidebar-api-hint" data-i18n="system.running">本地运行中</small>
     </div>
   </div>
@@ -1155,22 +1093,24 @@
   <p class="storage-warning" id="cloud-sync-status">尚未同步。单环境是否同步请在「编辑环境 → 偏好设置 → 云备份」中开关，主列表不放同步开关。</p>
 </article>
 <article class="storage-settings-card" id="kernel-settings-card">
-  <div class="storage-settings-head"><div><h3>独立浏览器内核</h3><p>优先使用安装包内置内核；点击下载时使用 <strong>Google Chrome Stable</strong> 正式包。平台目录：<code>kernels/macos-x64</code> · <code>kernels/windows-x64</code> · <code>kernels/macos-arm64</code> · <code>kernels/chrome-stable</code>。</p></div><span id="kernel-status-badge">检测中</span></div>
-  <div class="storage-path-box"><small>内核路径</small><code id="kernel-path">—</code></div>
-  <div class="storage-path-box" style="margin-top:8px"><small>版本 / 来源</small><code id="kernel-version">—</code></div>
+  <div class="storage-settings-head"><div><h3>标准浏览器内核管理</h3><p>已完全移除 Wayfern / OpenBrowser-148 第三方定制内核。仅运行经来源与完整性验证的 <strong>Google Chrome Stable</strong>、<strong>Chrome for Testing</strong> 或 <strong>Chromium</strong>。</p></div><span id="kernel-status-badge">检测中</span></div>
+  <div class="storage-path-box"><small>可执行文件路径</small><code id="kernel-path">—</code></div>
+  <div class="storage-path-box" style="margin-top:8px"><small>版本 / 发行来源</small><code id="kernel-version">—</code></div>
   <div class="storage-path-box" style="margin-top:8px"><small>下次启动实际使用</small><code id="kernel-active-path">—</code></div>
-  <div class="storage-path-box" style="margin-top:8px"><small>启动策略</small><code id="kernel-launch-mode">—</code></div>
-  <div class="storage-path-box" style="margin-top:8px"><small>内核通道</small><code id="kernel-channel">Google Chrome Stable</code></div>
+  <div class="storage-path-box" style="margin-top:8px"><small>启动模式与隔离策略</small><code id="kernel-launch-mode">—</code></div>
+  <div class="storage-path-box" style="margin-top:8px"><small>验证通道</small><code id="kernel-channel">Google Chrome Stable / Chrome for Testing / Chromium</code></div>
   <div class="storage-actions" style="margin-top:12px">
-    <button class="primary" id="kernel-download" type="button">下载 Chrome Stable</button>
-    <button class="outline" id="kernel-check-update" type="button">检查 Stable 版本</button>
-    <button class="outline" id="kernel-choose" type="button">选择自定义内核</button>
-    <button class="outline" id="kernel-refresh" type="button">刷新状态</button>
+    <button class="outline" id="kernel-choose" type="button">选择 Chrome for Testing / Chromium</button>
+    <button class="outline" id="kernel-check-update" type="button">检查版本状态</button>
+    <button class="outline" id="kernel-refresh" type="button">刷新并校验</button>
   </div>
-  <label class="check-row" style="margin-top:12px;display:flex;gap:8px;align-items:center"><input id="kernel-prefer-independent" type="checkbox" checked> 优先使用独立内核（推荐）</label>
-  <label class="check-row" style="margin-top:6px;display:flex;gap:8px;align-items:center"><input id="kernel-allow-system" type="checkbox"> 允许手动回退到本机浏览器（默认关闭）</label>
-  <label class="check-row" style="margin-top:6px;display:flex;gap:8px;align-items:center">手动选择回退浏览器（Windows 可选 Chrome 或 Edge）<select id="kernel-system-browser"><option value="">未选择</option></select></label>
-  <p class="storage-warning" id="kernel-progress">点击下载会获取 Google Chrome Stable 正式包并校验，不使用 Chrome for Testing 包。默认不会自动回退到本机浏览器。</p>
+  <div hidden>
+    <button id="kernel-download" type="button"></button>
+    <input id="kernel-prefer-independent" type="checkbox">
+    <input id="kernel-allow-system" type="checkbox">
+    <select id="kernel-system-browser"><option value="">未选择</option></select>
+  </div>
+  <p class="storage-warning" id="kernel-progress">默认使用经 Authenticode 签名与 SHA-256 验证的官方 Google Chrome Stable；每个环境强制使用独立用户数据目录。</p>
 </article>
 <article><h3>运行时</h3><dl id="runtime-info"></dl></article><article><h3>能力状态</h3><dl><div><dt>真实浏览器进程</dt><dd class="ok">已启用</dd></div><div><dt>独立用户目录</dt><dd class="ok">已启用</dd></div><div><dt>扩展批量加载</dt><dd class="ok">已启用</dd></div><div><dt>Chrome DevTools Protocol</dt><dd class="ok">已启用</dd></div><div><dt>运行模式</dt><dd class="ok">纯本地</dd></div><div><dt>本机接口</dt><dd class="ok" id="local-api-status-endpoint">127.0.0.1 (动态端口)</dd></div></dl></article>
 <article class="storage-settings-card" id="close-action-card"><div class="storage-settings-head"><div><h3 data-i18n="system.close.title">关闭窗口行为</h3><p data-i18n="system.close.desc">控制点击主窗口右上角关闭按钮时，是将程序最小化到系统托盘继续运行后台代理，还是完全退出程序。</p></div><span data-i18n="system.close.label">托盘常驻</span></div><div class="form-row" style="margin-top:12px;display:flex;gap:16px;align-items:center;flex-wrap:wrap;"><label style="display:flex;gap:6px;align-items:center;cursor:pointer;"><input type="radio" name="close-action-radio" value="ask"> <span data-i18n="system.close.ask">每次询问</span></label><label style="display:flex;gap:6px;align-items:center;cursor:pointer;"><input type="radio" name="close-action-radio" value="tray" checked> <span data-i18n="system.close.tray">最小化到系统托盘（保持浏览器与代理运行）</span></label><label style="display:flex;gap:6px;align-items:center;cursor:pointer;"><input type="radio" name="close-action-radio" value="exit"> <span data-i18n="system.close.exit">退出程序（停止所有运行中的环境）</span></label></div><p class="storage-warning" style="margin-top:10px;" data-i18n="system.close.hint">保持后台运行可保证各个浏览器环境的代理链路不中断。如需完全退出，可在系统托盘图标右键选择「彻底退出」。</p></article>

@@ -1,43 +1,46 @@
 'use strict';
 
-const fs = require('fs');
-const path = require('path');
-const { execFileSync } = require('child_process');
+const { execFile } = require('child_process');
+const { promisify } = require('util');
 const { isPidAlive } = require('../automation/isolation');
 const { killProcessTree, processIdentity } = require('../automation/protocol/cross-platform');
+const { resolveVerifiedWinInspectExe } = require('../native/win-inspect-client');
 
-const WIN_INSPECT_EXE = path.resolve(__dirname, '..', 'native', 'envking-win-inspect.exe');
+const execFileAsync = promisify(execFile);
 
-function sendGracefulCloseWindows(targetPid) {
+async function sendGracefulCloseWindows(targetPid) {
   let posted = 0;
-  if (fs.existsSync(WIN_INSPECT_EXE)) {
-    try {
-      const out = execFileSync(WIN_INSPECT_EXE, ['--close-pid', String(targetPid)], {
-        encoding: 'utf8',
-        windowsHide: true,
-        timeout: 4000,
-      }).trim();
-      const parsed = out ? JSON.parse(out) : null;
-      posted = Number(parsed?.posted || 0);
-    } catch (_) {}
-  }
+  let inspectOut = '';
+  const winInspectExe = resolveVerifiedWinInspectExe();
+  try {
+    const { stdout } = await execFileAsync(winInspectExe, ['--close-pid', String(targetPid)], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 4000,
+    });
+    inspectOut = String(stdout || '').trim();
+    const parsed = inspectOut ? JSON.parse(inspectOut) : null;
+    posted = Number(parsed?.posted || 0);
+  } catch (_) {}
   if (posted === 0) {
     try {
-      execFileSync('taskkill.exe', ['/PID', String(targetPid)], {
+      await execFileAsync('taskkill.exe', ['/PID', String(targetPid)], {
         windowsHide: true,
-        stdio: 'ignore',
         timeout: 5000,
       });
     } catch (_) {}
   }
+  return { posted, inspectOut };
 }
 
 /**
  * Stop a managed browser process ONLY after verifying PID, real executable path,
  * process creation time, isolated --user-data-dir, and profile ownership.
- * Refuses to terminate if process metadata cannot be obtained or mismatches.
+ * Refuses to terminate if ANY required ownership evidence is missing or mismatches.
  */
 async function stopVerifiedBrowserProcess(context = {}) {
+  const tStop0 = Date.now();
+  const perfTiming = process.env.ENV_KING_PERF_TIMING === '1';
   const {
     child,
     pid,
@@ -51,12 +54,15 @@ async function stopVerifiedBrowserProcess(context = {}) {
   if (!Number.isSafeInteger(targetPid) || targetPid <= 0) {
     return { stopped: true, graceful: true, alreadyExited: true };
   }
-  if (!executablePath || !root) {
+  if (!isPidAlive(targetPid)) {
+    return { stopped: true, graceful: true, alreadyExited: true };
+  }
+  if (!executablePath || !root || !creationTimeMs) {
     return {
       stopped: false,
       graceful: false,
       ownershipMismatch: true,
-      reason: 'Missing executablePath or isolated user-data-dir for pre-stop ownership check',
+      reason: 'Missing executablePath, isolated user-data-dir, or creationTimeMs for strict pre-stop ownership check',
     };
   }
 
@@ -64,8 +70,8 @@ async function stopVerifiedBrowserProcess(context = {}) {
     expectedExecutables: [executablePath],
     expectedUserDataDir: root,
     expectedProfileId: profileId || null,
-    expectedCreationTimeMs: creationTimeMs || null,
-    requireCreationTime: Boolean(creationTimeMs),
+    expectedCreationTimeMs: creationTimeMs,
+    requireCreationTime: true,
     requireUserDataDir: true,
   };
 
@@ -81,11 +87,13 @@ async function stopVerifiedBrowserProcess(context = {}) {
       reason: preCheck.reason || 'Process ownership verification failed before stop',
     };
   }
+  const tPreCheckMs = Date.now() - tStop0;
 
   // Graceful WM_CLOSE / SIGTERM first (never /T or /F on initial stop)
   let graceful = false;
   if (process.platform === 'win32') {
-    sendGracefulCloseWindows(targetPid);
+    const closeInfo = await sendGracefulCloseWindows(targetPid);
+    const tSentMs = Date.now() - tStop0;
     const deadline = Date.now() + Math.max(1500, timeoutMs);
     while (Date.now() < deadline) {
       if (!isPidAlive(targetPid)) {
@@ -93,6 +101,9 @@ async function stopVerifiedBrowserProcess(context = {}) {
         break;
       }
       await new Promise((resolve) => setTimeout(resolve, 120));
+    }
+    if (perfTiming) {
+      console.log(`[envking-timing] stop-provider pid=${targetPid} posted=${closeInfo.posted} preCheckMs=${tPreCheckMs} closeSentMs=${tSentMs} waitDoneMs=${Date.now() - tStop0} graceful=${graceful}`);
     }
   } else {
     try { process.kill(targetPid, 'SIGTERM'); } catch (_) {}

@@ -1,0 +1,12 @@
+{
+  "name": "envking-win-inspect",
+  "sourceFile": "WinInspect.cs",
+  "binaryFile": "envking-win-inspect.exe",
+  "sourceSha256": "5ac8e8a4e04fef57c967c8b1ad83681f1ef5b057d0cf114122faf0dcb6353313",
+  "binarySha256": "2f492bf1fd7e7316a0988bcec7a9c53f3e8191fb315f2bbbe7da338c4a50e716",
+  "sourceBytes": 27521,
+  "binaryBytes": 17408,
+  "platform": "win32-x64",
+  "compiler": "csc.exe",
+  "builtAt": "2026-12-29T14:41:41.868Z"
+}

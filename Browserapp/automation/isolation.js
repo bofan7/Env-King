@@ -12,7 +12,7 @@ const { execFile, execFileSync } = require('child_process');
 // "unknown" result and strands otherwise recoverable profile locks.
 const PROCESS_SCAN_TIMEOUT_MS = process.platform === 'win32' ? 8000 : 2000;
 const UNKNOWN_STARTUP_LOCK_RECOVERY_MS = 15000;
-const WIN_INSPECT_EXE = path.resolve(__dirname, '..', 'native', 'envking-win-inspect.exe');
+const { resolveVerifiedWinInspectExe } = require('../native/win-inspect-client');
 
 /**
  * Multi-open isolation helpers (profile data dirs, locks, audits).
@@ -92,34 +92,29 @@ function decodeProcessListOutput(value) {
 function scanProcessesUsingProfile(profileRoot) {
   try {
     if (process.platform === 'win32') {
-      const output = fs.existsSync(WIN_INSPECT_EXE)
-        ? execFileSync(WIN_INSPECT_EXE, ['--list-procs', 'chrome.exe', 'msedge.exe'], {
-            encoding: 'utf8',
-            windowsHide: true,
-            stdio: ['ignore', 'pipe', 'ignore'],
-            timeout: PROCESS_SCAN_TIMEOUT_MS,
-            maxBuffer: 16 * 1024 * 1024,
-          }).trim()
-        : decodeProcessListOutput(execFileSync('powershell.exe', [
-            '-NoProfile',
-            '-NonInteractive',
-            '-Command',
-            '[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false); try { [Console]::Out.Write((Get-CimInstance Win32_Process -ErrorAction Stop | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress)) } catch { try { [Console]::Out.Write((Get-WmiObject Win32_Process -ErrorAction Stop | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress)) } catch { exit 1 } }',
-          ], {
-            encoding: null,
-            windowsHide: true,
-            stdio: ['ignore', 'pipe', 'ignore'],
-            timeout: PROCESS_SCAN_TIMEOUT_MS,
-          }));
-      if (!output) return { known: true, pids: [] };
+      const winInspectExe = resolveVerifiedWinInspectExe();
+      const output = execFileSync(winInspectExe, ['--list-procs', 'chrome.exe', 'msedge.exe'], {
+        encoding: 'utf8',
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'ignore'],
+        timeout: PROCESS_SCAN_TIMEOUT_MS,
+        maxBuffer: 16 * 1024 * 1024,
+      }).trim();
+      if (!output) return { known: true, pids: [], records: [] };
       const parsed = JSON.parse(output);
-      const records = Array.isArray(parsed) ? parsed : [parsed];
+      const records = (Array.isArray(parsed) ? parsed : [parsed])
+        .filter((record) => Number(record?.ProcessId) !== process.pid && commandUsesProfile(record?.CommandLine, profileRoot))
+        .map((record) => ({
+          pid: Number(record.ProcessId),
+          executablePath: String(record.ExecutablePath || ''),
+          commandLine: String(record.CommandLine || ''),
+          creationTimeMs: Number(record.CreationTimeMs || 0) || null,
+        }))
+        .filter((r) => validPid(r.pid));
       return {
         known: true,
-        pids: records
-          .filter((record) => Number(record?.ProcessId) !== process.pid && commandUsesProfile(record?.CommandLine, profileRoot))
-          .map((record) => Number(record.ProcessId))
-          .filter(validPid),
+        pids: records.map((r) => r.pid),
+        records,
       };
     }
 
@@ -134,9 +129,9 @@ function scanProcessesUsingProfile(profileRoot) {
       if (!match || Number(match[1]) === process.pid) continue;
       if (commandUsesProfile(match[2], profileRoot)) pids.push(Number(match[1]));
     }
-    return { known: true, pids: pids.filter(validPid) };
+    return { known: true, pids: pids.filter(validPid), records: [] };
   } catch (_) {
-    return { known: false, pids: [] };
+    return { known: false, pids: [], records: [] };
   }
 }
 
@@ -152,33 +147,28 @@ function execFileBuffered(command, args, options = {}) {
 async function scanProcessesUsingProfileAsync(profileRoot) {
   try {
     if (process.platform === 'win32') {
-      const output = fs.existsSync(WIN_INSPECT_EXE)
-        ? (await execFileBuffered(WIN_INSPECT_EXE, ['--list-procs', 'chrome.exe', 'msedge.exe'], {
-            encoding: 'utf8',
-            windowsHide: true,
-            timeout: PROCESS_SCAN_TIMEOUT_MS,
-            maxBuffer: 16 * 1024 * 1024,
-          })).trim()
-        : decodeProcessListOutput(await execFileBuffered('powershell.exe', [
-            '-NoProfile',
-            '-NonInteractive',
-            '-Command',
-            '[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false); try { [Console]::Out.Write((Get-CimInstance Win32_Process -ErrorAction Stop | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress)) } catch { try { [Console]::Out.Write((Get-WmiObject Win32_Process -ErrorAction Stop | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress)) } catch { exit 1 } }',
-          ], {
-            encoding: 'buffer',
-            windowsHide: true,
-            timeout: PROCESS_SCAN_TIMEOUT_MS,
-            maxBuffer: 16 * 1024 * 1024,
-          }));
-      if (!output) return { known: true, pids: [] };
+      const winInspectExe = resolveVerifiedWinInspectExe();
+      const output = (await execFileBuffered(winInspectExe, ['--list-procs', 'chrome.exe', 'msedge.exe'], {
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: PROCESS_SCAN_TIMEOUT_MS,
+        maxBuffer: 16 * 1024 * 1024,
+      })).trim();
+      if (!output) return { known: true, pids: [], records: [] };
       const parsed = JSON.parse(output);
-      const records = Array.isArray(parsed) ? parsed : [parsed];
+      const records = (Array.isArray(parsed) ? parsed : [parsed])
+        .filter((record) => Number(record?.ProcessId) !== process.pid && commandUsesProfile(record?.CommandLine, profileRoot))
+        .map((record) => ({
+          pid: Number(record.ProcessId),
+          executablePath: String(record.ExecutablePath || ''),
+          commandLine: String(record.CommandLine || ''),
+          creationTimeMs: Number(record.CreationTimeMs || 0) || null,
+        }))
+        .filter((r) => validPid(r.pid));
       return {
         known: true,
-        pids: records
-          .filter((record) => Number(record?.ProcessId) !== process.pid && commandUsesProfile(record?.CommandLine, profileRoot))
-          .map((record) => Number(record.ProcessId))
-          .filter(validPid),
+        pids: records.map((r) => r.pid),
+        records,
       };
     }
 
@@ -193,23 +183,96 @@ async function scanProcessesUsingProfileAsync(profileRoot) {
       if (!match || Number(match[1]) === process.pid) continue;
       if (commandUsesProfile(match[2], profileRoot)) pids.push(Number(match[1]));
     }
-    return { known: true, pids: pids.filter(validPid) };
+    return { known: true, pids: pids.filter(validPid), records: [] };
   } catch (_) {
-    return { known: false, pids: [] };
+    return { known: false, pids: [], records: [] };
   }
 }
 
-async function terminateProcessIds(pids) {
-  await Promise.allSettled([...new Set((pids || []).map(Number).filter(validPid))].map(async (pid) => {
+function verifyHelperOwnershipWindows(pid, options = {}) {
+  const numericPid = Number(pid);
+  if (!validPid(numericPid) || !options.profileRoot) {
+    return { ok: false, reason: 'missing pid or profileRoot for helper check' };
+  }
+  const winInspectExe = resolveVerifiedWinInspectExe();
+  let rec;
+  try {
+    const out = execFileSync(winInspectExe, ['--inspect-pid', String(numericPid)], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: PROCESS_SCAN_TIMEOUT_MS,
+    }).trim();
+    rec = out ? JSON.parse(out) : null;
+  } catch (_) {
+    return { ok: false, reason: 'unable to inspect helper process' };
+  }
+  if (!rec || !rec.ExecutablePath || !rec.CreationTimeMs) {
+    return { ok: false, reason: 'helper metadata missing executablePath or creationTime' };
+  }
+  const exeNorm = path.win32.normalize(String(rec.ExecutablePath)).toLowerCase();
+  const expectedExes = (options.expectedExecutables || []).filter(Boolean).map((e) => path.win32.normalize(String(e)).toLowerCase());
+  if (expectedExes.length > 0 && !expectedExes.includes(exeNorm)) {
+    return { ok: false, reason: 'helper executable mismatch' };
+  }
+  if (expectedExes.length === 0 && !/(?:^|\\)(?:chrome|msedge|chromium)\.exe$/i.test(exeNorm)) {
+    return { ok: false, reason: 'helper executable is not a recognized browser binary' };
+  }
+  if (!commandUsesProfile(rec.CommandLine, options.profileRoot)) {
+    return { ok: false, reason: 'helper command line does not belong to target profileRoot' };
+  }
+  if (options.expectedCreationTimeMs && Math.abs(Number(rec.CreationTimeMs) - Number(options.expectedCreationTimeMs)) > 2000) {
+    return { ok: false, reason: 'helper creationTimeMs mismatch' };
+  }
+  if (options.minCreationTimeMs && Number(rec.CreationTimeMs) < Number(options.minCreationTimeMs) - 3000) {
+    return { ok: false, reason: 'helper process predates managed browser session' };
+  }
+  return { ok: true, pid: numericPid };
+}
+
+async function terminateProcessIds(pids, options = {}) {
+  const uniquePids = [...new Set((pids || []).map(Number).filter(validPid))];
+  if (!uniquePids.length) return;
+  const recMap = new Map((options.records || []).map((r) => [Number(r.pid), r]));
+  if (process.platform === 'win32') {
+    if (!options.profileRoot) return;
+    let winInspectExe;
     try {
-      if (process.platform === 'win32') {
-        await execFileBuffered('taskkill.exe', ['/PID', String(pid), '/T', '/F'], {
+      winInspectExe = resolveVerifiedWinInspectExe();
+    } catch (_) {
+      return;
+    }
+    const expectedExesArg = (options.expectedExecutables || []).filter(Boolean).join('|') || '-';
+    const minCtime = Math.max(0, Math.trunc(Number(options.minCreationTimeMs || 0) || 0));
+    const specs = uniquePids.map((pid) => {
+      const rec = recMap.get(pid);
+      const expectedCtime = Math.max(0, Math.trunc(Number(rec?.creationTimeMs || options.expectedCreationTimeMs || 0) || 0));
+      return `${pid}:${expectedCtime}`;
+    });
+    try {
+      const stdout = await execFileBuffered(
+        winInspectExe,
+        ['--kill-verified-batch', expectedExesArg, String(minCtime), options.profileRoot, ...specs],
+        {
+          encoding: 'utf8',
           windowsHide: true,
           timeout: PROCESS_SCAN_TIMEOUT_MS,
-        });
-      } else {
-        process.kill(pid, 'SIGKILL');
+          maxBuffer: 4 * 1024 * 1024,
+        }
+      );
+      if (process.env.ENV_KING_PERF_TIMING === '1') {
+        const rows = JSON.parse(String(stdout || '[]').trim() || '[]');
+        for (const r of rows) {
+          if (r.status === 'refused') {
+            console.log(`[envking-timing] helper-verify-refused pid=${r.pid} reason=${r.reason}`);
+          }
+        }
       }
+    } catch (_) {}
+    return;
+  }
+  await Promise.allSettled(uniquePids.map(async (pid) => {
+    try {
+      process.kill(pid, 'SIGKILL');
     } catch (_) {}
   }));
 }
@@ -218,13 +281,28 @@ async function drainProcessesUsingProfile(profileRoot, options = {}) {
   const attempts = Math.max(1, Number(options.attempts) || 1);
   const delayMs = Math.max(0, Number(options.delayMs) || 0);
   const deadline = Date.now() + Math.max(250, Number(options.timeoutMs) || 10000);
-  let last = { known: true, pids: [] };
+  let last = { known: true, pids: [], records: [] };
 
   for (let attempt = 1; attempt <= attempts && Date.now() < deadline; attempt += 1) {
     last = await scanProcessesUsingProfileAsync(profileRoot);
     if (!last.known) return { ...last, attempts: attempt, timedOut: false };
     if (!last.pids.length) return { known: true, pids: [], attempts: attempt, timedOut: false };
-    await terminateProcessIds(last.pids);
+    if (attempt === 1) {
+      if (process.env.ENV_KING_PERF_TIMING === '1') {
+        console.log(`[envking-timing] drain-initial root=${path.basename(profileRoot)} pids=${last.pids.join(',')} cmds=${(last.records || []).map(r => r.pid + ':' + String(r.commandLine || '').slice(0, 100)).join(' | ')}`);
+      }
+      // Give naturally-exiting Chrome helper processes a brief 300ms settle before
+      // forcing termination so clean exits don't collide with taskkill.exe.
+      await new Promise((resolve) => setTimeout(resolve, Math.min(300, Math.max(0, deadline - Date.now()))));
+      last = await scanProcessesUsingProfileAsync(profileRoot);
+      if (!last.known) return { ...last, attempts: attempt, timedOut: false };
+      if (!last.pids.length) return { known: true, pids: [], attempts: attempt, timedOut: false };
+    }
+    const tKillH0 = Date.now();
+    await terminateProcessIds(last.pids, { ...options, profileRoot, records: last.records });
+    if (process.env.ENV_KING_PERF_TIMING === '1') {
+      console.log(`[envking-timing] drain-kill-step root=${path.basename(profileRoot)} attempt=${attempt} pids=${last.pids.join(',')} ms=${Date.now() - tKillH0}`);
+    }
     if (attempt < attempts && Date.now() < deadline) {
       await new Promise((resolve) => setTimeout(resolve, Math.min(delayMs, Math.max(0, deadline - Date.now()))));
     }
@@ -234,6 +312,9 @@ async function drainProcessesUsingProfile(profileRoot, options = {}) {
   // would falsely keep the profile lock even when taskkill completed normally.
   last = await scanProcessesUsingProfileAsync(profileRoot);
   const remainingPids = (last.pids || []).filter(isPidAlive);
+  if (process.env.ENV_KING_PERF_TIMING === '1' && remainingPids.length) {
+    console.log(`[envking-timing] drain-remaining root=${path.basename(profileRoot)} pids=${remainingPids.join(',')} cmds=${(last.records || []).map(r => r.pid + ':' + String(r.commandLine || '').slice(0, 100)).join(' | ')}`);
+  }
   return {
     known: last.known,
     pids: remainingPids,
@@ -436,12 +517,20 @@ async function acquireProfileLock(profileRoot, meta = {}) {
  * This is used after the tracked browser child exits, when a process-group
  * kill can no longer safely identify the original root process.
  */
-function terminateProcessesUsingProfile(profileRoot) {
+function terminateProcessesUsingProfile(profileRoot, options = {}) {
   const scan = scanProcessesUsingProfile(profileRoot);
   if (!scan.known || !scan.pids.length) return scan;
+  const recMap = new Map((scan.records || []).map((r) => [Number(r.pid), r]));
   for (const pid of scan.pids) {
     try {
       if (process.platform === 'win32') {
+        const rec = recMap.get(pid);
+        const verified = verifyHelperOwnershipWindows(pid, {
+          ...options,
+          profileRoot,
+          expectedCreationTimeMs: rec?.creationTimeMs || null,
+        });
+        if (!verified.ok) continue;
         execFileSync('taskkill.exe', ['/PID', String(pid), '/T', '/F'], {
           windowsHide: true,
           stdio: 'ignore',
@@ -856,6 +945,7 @@ module.exports = {
   scanProcessesUsingProfileAsync,
   terminateProcessesUsingProfile,
   drainProcessesUsingProfile,
+  verifyHelperOwnershipWindows,
   isPidAlive,
   isValidProfileId,
   assertProfileId,

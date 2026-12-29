@@ -151,46 +151,32 @@ function buildWindowsInspectEncodedCommand(filePath) {
 }
 
 const WINDOWS_INSPECT_TIMEOUT_MS = 25000;
-const VERIFY_CACHE_TTL_MS = 5000;
+// Fresh lstat/realpath + (size, mtimeMs) is verified on every call; this TTL bounds
+// reuse of Authenticode + SHA-256 verification for unchanged binaries.
+const VERIFY_CACHE_TTL_MS = 300000;
 const inFlightVerifications = new Map();
 const verifiedBinaryCache = new Map();
-const WIN_INSPECT_EXE = path.resolve(__dirname, '..', 'native', 'envking-win-inspect.exe');
+const { resolveVerifiedWinInspectExe } = require('../native/win-inspect-client');
 
 /**
  * Inspect Windows Authenticode signature and PE VersionInfo without executing the target binary.
- * Uses native WinVerifyTrust P/Invoke helper when built (~10ms), falling back to PowerShell.
+ * Requires the integrity-verified WinInspect helper on Windows (fail-closed if tampered).
  */
 async function inspectWindowsBinaryMetadata(filePath) {
-  if (fs.existsSync(WIN_INSPECT_EXE)) {
-    const { stdout } = await execFileAsync(
-      WIN_INSPECT_EXE,
-      ['--verify-binary', filePath],
-      { windowsHide: true, timeout: WINDOWS_INSPECT_TIMEOUT_MS, maxBuffer: 2 * 1024 * 1024, encoding: 'utf8' }
-    );
-    return parseWindowsInspectJson(stdout);
-  }
-  const encoded = buildWindowsInspectEncodedCommand(filePath);
+  const winInspectExe = resolveVerifiedWinInspectExe();
   const { stdout } = await execFileAsync(
-    'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+    winInspectExe,
+    ['--verify-binary', filePath],
     { windowsHide: true, timeout: WINDOWS_INSPECT_TIMEOUT_MS, maxBuffer: 2 * 1024 * 1024, encoding: 'utf8' }
   );
   return parseWindowsInspectJson(stdout);
 }
 
 function inspectWindowsBinaryMetadataSync(filePath) {
-  if (fs.existsSync(WIN_INSPECT_EXE)) {
-    const stdout = execFileSync(
-      WIN_INSPECT_EXE,
-      ['--verify-binary', filePath],
-      { windowsHide: true, timeout: WINDOWS_INSPECT_TIMEOUT_MS, maxBuffer: 2 * 1024 * 1024, encoding: 'utf8' }
-    );
-    return parseWindowsInspectJson(stdout);
-  }
-  const encoded = buildWindowsInspectEncodedCommand(filePath);
+  const winInspectExe = resolveVerifiedWinInspectExe();
   const stdout = execFileSync(
-    'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded],
+    winInspectExe,
+    ['--verify-binary', filePath],
     { windowsHide: true, timeout: WINDOWS_INSPECT_TIMEOUT_MS, maxBuffer: 2 * 1024 * 1024, encoding: 'utf8' }
   );
   return parseWindowsInspectJson(stdout);

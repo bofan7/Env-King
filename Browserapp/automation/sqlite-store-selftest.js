@@ -19,6 +19,8 @@ async function main() {
   // ==========================================
   console.log('\n--- [Test 1] Migration & Idempotence ---');
   const tempDir1 = fs.mkdtempSync(path.join(os.tmpdir(), 'ob-migration-test-'));
+  let engine1 = null;
+  let engine2 = null;
   try {
     const mockApp = { getPath: () => tempDir1 };
     const legacyJsonPath = path.join(tempDir1, 'openbrowser-engine.json');
@@ -75,7 +77,7 @@ async function main() {
     fs.writeFileSync(legacyJsonPath, JSON.stringify(initialJson, null, 2), 'utf8');
 
     // 1.2 First engine boot: trigger automatic migration
-    const engine1 = new BrowserEngine(mockApp, {
+    engine1 = new BrowserEngine(mockApp, {
       profileDataRoot: path.join(tempDir1, 'profiles-data'),
       auditLogs: false,
     });
@@ -104,7 +106,8 @@ async function main() {
     assert.ok(fs.existsSync(dbPath), 'openbrowser-data.db must exist');
 
     // 1.3 Second engine boot: Idempotence test (no re-migration, loads directly from SQLite)
-    const engine2 = new BrowserEngine(mockApp, {
+    engine1.sqliteStore?.close?.();
+    engine2 = new BrowserEngine(mockApp, {
       profileDataRoot: path.join(tempDir1, 'profiles-data'),
       auditLogs: false,
     });
@@ -119,25 +122,29 @@ async function main() {
     console.log('  PASS  Migration backup created and retained');
     console.log('  PASS  Subsequent boots are strictly idempotent');
   } finally {
+    try { engine1?.sqliteStore?.close?.(); } catch (_) {}
+    try { engine2?.sqliteStore?.close?.(); } catch (_) {}
     fs.rmSync(tempDir1, { recursive: true, force: true });
   }
 
   // An existing database must not be replaced by stale JSON on initialization failure.
   const damagedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ob-damaged-db-test-'));
+  let damagedEngine = null;
   try {
     const dbPath = path.join(damagedDir, 'openbrowser-data.db');
     const bytes = Buffer.from('not-a-sqlite-database');
     fs.writeFileSync(dbPath, bytes);
     fs.writeFileSync(path.join(damagedDir, 'openbrowser-engine.json'), JSON.stringify({ profiles: [] }));
-    const engine = new BrowserEngine({ getPath: () => damagedDir }, {
+    damagedEngine = new BrowserEngine({ getPath: () => damagedDir }, {
       profileDataRoot: path.join(damagedDir, 'profiles-data'),
       auditLogs: false,
     });
-    await assert.rejects(() => engine.init(null), /SQLite 数据库初始化失败/);
+    await assert.rejects(() => damagedEngine.init(null), /SQLite 数据库初始化失败/);
     assert.deepEqual(fs.readFileSync(dbPath), bytes, 'damaged database must remain intact');
-    assert.equal(engine.usingSqlite, false);
+    assert.equal(damagedEngine.usingSqlite, false);
     console.log('  PASS  Existing damaged database stops initialization without falling back to stale JSON');
   } finally {
+    try { damagedEngine?.sqliteStore?.close?.(); } catch (_) {}
     fs.rmSync(damagedDir, { recursive: true, force: true });
   }
 
@@ -208,12 +215,14 @@ async function main() {
   // ==========================================
   console.log('\n--- [Test 3] Recycle Bin Lifecycle & #37 Semantics ---');
   const tempDir3 = fs.mkdtempSync(path.join(os.tmpdir(), 'ob-trash-lifecycle-'));
+  let engine3 = null;
   try {
     const mockApp = { getPath: () => tempDir3 };
     const engine = new BrowserEngine(mockApp, {
       profileDataRoot: path.join(tempDir3, 'profiles-data'),
       auditLogs: false,
     });
+    engine3 = engine;
     await engine.init(null);
     assert.equal(engine.usingSqlite, true);
 
@@ -282,6 +291,7 @@ async function main() {
     console.log('  PASS  purgeProfiles permanently removes record from SQLite and disk');
     console.log('  PASS  emptyTrash cleans all trashed items while preserving active profiles');
   } finally {
+    try { engine3?.sqliteStore?.close?.(); } catch (_) {}
     fs.rmSync(tempDir3, { recursive: true, force: true });
   }
 
@@ -406,12 +416,14 @@ async function main() {
   // ==========================================
   console.log('\n--- [Test 5] Cloud Export & JSON Parity ---');
   const tempDir5 = fs.mkdtempSync(path.join(os.tmpdir(), 'ob-export-parity-'));
+  let engine5 = null;
   try {
     const mockApp = { getPath: () => tempDir5 };
     const engine = new BrowserEngine(mockApp, {
       profileDataRoot: path.join(tempDir5, 'profiles-data'),
       auditLogs: false,
     });
+    engine5 = engine;
     await engine.init(null);
 
     engine.syncProfiles([
@@ -442,6 +454,7 @@ async function main() {
     console.log('  PASS  dumpToJson() and exportEngineState() match legacy JSON structure');
     console.log('  PASS  Exported state is 100% interoperable with cloud-sync.js');
   } finally {
+    try { engine5?.sqliteStore?.close?.(); } catch (_) {}
     fs.rmSync(tempDir5, { recursive: true, force: true });
   }
 

@@ -10,6 +10,7 @@ namespace EnvKingWinInspect
     internal static class Program
     {
         private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+        private const uint PROCESS_TERMINATE = 0x0001;
         private const uint TH32CS_SNAPPROCESS = 0x00000002;
         private const uint AF_INET = 2;
         private const uint TCP_TABLE_OWNER_PID_LISTENER = 3;
@@ -138,6 +139,9 @@ namespace EnvKingWinInspect
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool CloseHandle(IntPtr hObject);
 
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool TerminateProcess(IntPtr hProcess, uint uExitCode);
+
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern bool QueryFullProcessImageNameW(IntPtr hProcess, uint dwFlags, StringBuilder lpExeName, ref uint lpdwSize);
 
@@ -176,6 +180,9 @@ namespace EnvKingWinInspect
 
         [DllImport("user32.dll")]
         private static extern bool IsWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr hWnd);
 
         private static string JsonStr(string s)
         {
@@ -433,7 +440,8 @@ namespace EnvKingWinInspect
 
         private static int CmdClosePid(uint pid)
         {
-            int posted = 0;
+            var visibleWindows = new List<IntPtr>();
+            var hiddenWindows = new List<IntPtr>();
             EnumWindows((hWnd, lParam) =>
             {
                 if (!IsWindow(hWnd)) return true;
@@ -441,14 +449,151 @@ namespace EnvKingWinInspect
                 GetWindowThreadProcessId(hWnd, out wndPid);
                 if (wndPid == pid)
                 {
-                    if (PostMessageW(hWnd, WM_CLOSE, IntPtr.Zero, IntPtr.Zero))
-                    {
-                        posted++;
-                    }
+                    if (IsWindowVisible(hWnd)) visibleWindows.Add(hWnd);
+                    else hiddenWindows.Add(hWnd);
                 }
                 return true;
             }, IntPtr.Zero);
-            Console.WriteLine("{\"pid\":" + pid + ",\"posted\":" + posted + "}");
+
+            int posted = 0;
+            var targets = visibleWindows.Count > 0 ? visibleWindows : hiddenWindows;
+            foreach (IntPtr hWnd in targets)
+            {
+                if (PostMessageW(hWnd, WM_CLOSE, IntPtr.Zero, IntPtr.Zero))
+                {
+                    posted++;
+                }
+            }
+            Console.WriteLine("{\"pid\":" + pid + ",\"posted\":" + posted + ",\"visible\":" + visibleWindows.Count + ",\"hidden\":" + hiddenWindows.Count + "}");
+            return 0;
+        }
+
+        private static bool CommandUsesProfileRoot(string commandLine, string profileRoot)
+        {
+            if (string.IsNullOrWhiteSpace(commandLine) || string.IsNullOrWhiteSpace(profileRoot)) return false;
+            string normRoot;
+            try
+            {
+                normRoot = System.IO.Path.GetFullPath(profileRoot).TrimEnd('\\', '/').ToLowerInvariant();
+            }
+            catch
+            {
+                normRoot = profileRoot.Trim().TrimEnd('\\', '/').ToLowerInvariant();
+            }
+            if (string.IsNullOrEmpty(normRoot)) return false;
+            string stripped = commandLine.Replace("\"", "").Replace("'", "").ToLowerInvariant();
+            return stripped.Contains("--user-data-dir=" + normRoot + " ")
+                || stripped.EndsWith("--user-data-dir=" + normRoot)
+                || stripped.Contains("--user-data-dir=" + normRoot + "\\")
+                || stripped.Contains("--user-data-dir=" + normRoot + "/")
+                || stripped.Contains(normRoot + "\\")
+                || stripped.Contains(normRoot + "/");
+        }
+
+        private static bool ExecutableMatchesAllowList(string actualExe, string expectedExesArg)
+        {
+            if (string.IsNullOrWhiteSpace(actualExe)) return false;
+            string normActual;
+            try { normActual = System.IO.Path.GetFullPath(actualExe).ToLowerInvariant(); }
+            catch { normActual = actualExe.Trim().ToLowerInvariant(); }
+
+            if (string.IsNullOrWhiteSpace(expectedExesArg) || expectedExesArg == "-")
+            {
+                string fileName = System.IO.Path.GetFileName(normActual);
+                return fileName == "chrome.exe" || fileName == "msedge.exe" || fileName == "chromium.exe";
+            }
+            string[] expectedList = expectedExesArg.Split(new[] { '|' }, StringSplitOptions.RemoveEmptyEntries);
+            foreach (string raw in expectedList)
+            {
+                string t = raw.Trim();
+                if (string.IsNullOrEmpty(t)) continue;
+                try
+                {
+                    if (string.Equals(normActual, System.IO.Path.GetFullPath(t).ToLowerInvariant(), StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+                catch
+                {
+                    if (string.Equals(normActual, t.ToLowerInvariant(), StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        private static int CmdKillVerifiedBatch(string expectedExesArg, long minCreationMs, string profileRoot, string[] pidSpecs)
+        {
+            if (string.IsNullOrWhiteSpace(profileRoot)) return 1;
+            var results = new List<string>();
+            foreach (string spec in pidSpecs)
+            {
+                if (string.IsNullOrWhiteSpace(spec)) continue;
+                string[] parts = spec.Split(':');
+                uint pid;
+                if (!uint.TryParse(parts[0], out pid) || pid == 0) continue;
+                long expectedCtime = 0;
+                if (parts.Length >= 2) long.TryParse(parts[1], out expectedCtime);
+
+                IntPtr h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE, false, pid);
+                if (h == IntPtr.Zero)
+                {
+                    // Check if process already exited vs access denied
+                    IntPtr hQuery = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+                    if (hQuery == IntPtr.Zero)
+                    {
+                        results.Add("{\"pid\":" + pid + ",\"status\":\"exited\",\"reason\":\"process not openable\"}");
+                        continue;
+                    }
+                    CloseHandle(hQuery);
+                    results.Add("{\"pid\":" + pid + ",\"status\":\"refused\",\"reason\":\"PROCESS_TERMINATE denied\"}");
+                    continue;
+                }
+                try
+                {
+                    var exeSb = new StringBuilder(4096);
+                    uint exeLen = (uint)exeSb.Capacity;
+                    string exe = QueryFullProcessImageNameW(h, 0, exeSb, ref exeLen) ? exeSb.ToString(0, (int)exeLen) : "";
+                    string cmd = QueryCommandLine(h);
+                    FILETIME ftCreate, ftExit, ftKernel, ftUser;
+                    long creationMs = 0;
+                    if (GetProcessTimes(h, out ftCreate, out ftExit, out ftKernel, out ftUser))
+                    {
+                        creationMs = FtToUnixMs(ftCreate);
+                    }
+                    if (string.IsNullOrEmpty(exe) || creationMs <= 0)
+                    {
+                        results.Add("{\"pid\":" + pid + ",\"status\":\"refused\",\"reason\":\"missing executablePath or creationTime\"}");
+                        continue;
+                    }
+                    if (!ExecutableMatchesAllowList(exe, expectedExesArg))
+                    {
+                        results.Add("{\"pid\":" + pid + ",\"status\":\"refused\",\"reason\":\"executable mismatch\"}");
+                        continue;
+                    }
+                    if (expectedCtime > 0 && Math.Abs(creationMs - expectedCtime) > 2000)
+                    {
+                        results.Add("{\"pid\":" + pid + ",\"status\":\"refused\",\"reason\":\"creationTimeMs mismatch\"}");
+                        continue;
+                    }
+                    if (minCreationMs > 0 && creationMs < minCreationMs - 3000)
+                    {
+                        results.Add("{\"pid\":" + pid + ",\"status\":\"refused\",\"reason\":\"predates managed session\"}");
+                        continue;
+                    }
+                    if (!CommandUsesProfileRoot(cmd, profileRoot))
+                    {
+                        results.Add("{\"pid\":" + pid + ",\"status\":\"refused\",\"reason\":\"commandLine does not match profileRoot\"}");
+                        continue;
+                    }
+                    bool ok = TerminateProcess(h, 1);
+                    results.Add("{\"pid\":" + pid + ",\"status\":" + JsonStr(ok ? "killed" : "terminate-failed") + ",\"reason\":\"\"}");
+                }
+                finally
+                {
+                    CloseHandle(h);
+                }
+            }
+            Console.WriteLine("[" + string.Join(",", results.ToArray()) + "]");
             return 0;
         }
 
@@ -481,6 +626,14 @@ namespace EnvKingWinInspect
                 uint pid;
                 if (!uint.TryParse(args[1], out pid) || pid == 0) return 1;
                 return CmdClosePid(pid);
+            }
+            if (cmd == "--kill-verified-batch" && args.Length >= 5)
+            {
+                long minCtime = 0;
+                long.TryParse(args[2], out minCtime);
+                string[] pidSpecs = new string[args.Length - 4];
+                for (int i = 4; i < args.Length; i++) pidSpecs[i - 4] = args[i];
+                return CmdKillVerifiedBatch(args[1], minCtime, args[3], pidSpecs);
             }
             return 1;
         }

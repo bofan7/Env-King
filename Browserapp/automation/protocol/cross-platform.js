@@ -9,7 +9,7 @@ const { promisify } = require('util');
 const execFileAsync = promisify(execFile);
 
 const PROCESS_INSPECT_TIMEOUT_MS = process.platform === 'win32' ? 8000 : 2000;
-const WIN_INSPECT_EXE = path.resolve(__dirname, '..', '..', 'native', 'envking-win-inspect.exe');
+const { resolveVerifiedWinInspectExe } = require('../../native/win-inspect-client');
 
 /**
  * Cross-platform helpers for Win/macOS/Linux.
@@ -148,36 +148,14 @@ function inspectWindowsProcess(pid) {
   if (!Number.isSafeInteger(numericPid) || numericPid <= 0) {
     return { ok: false, reason: 'invalid process id' };
   }
-  if (fs.existsSync(WIN_INSPECT_EXE)) {
-    try {
-      const output = execFileSync(WIN_INSPECT_EXE, ['--inspect-pid', String(numericPid)], {
-        encoding: 'utf8',
-        windowsHide: true,
-        stdio: ['ignore', 'pipe', 'ignore'],
-        timeout: PROCESS_INSPECT_TIMEOUT_MS,
-      });
-      return parseWindowsProcessRecord(output);
-    } catch (err) {
-      if (err && Number(err.status) === 2) return { ok: false, reason: 'process is not running' };
-      return { ok: false, reason: 'unable to inspect process identity' };
-    }
-  }
-  const script = [
-    "$ProgressPreference = 'SilentlyContinue'",
-    '[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)',
-    `$p = Get-CimInstance Win32_Process -Filter 'ProcessId = ${numericPid}'`,
-    'if ($null -eq $p) { exit 2 }',
-    '$ctMs = if ($p.CreationDate) { ([DateTimeOffset]$p.CreationDate).ToUnixTimeMilliseconds() } else { 0 }',
-    '$obj = [PSCustomObject]@{ ProcessId = $p.ProcessId; ExecutablePath = $p.ExecutablePath; CommandLine = $p.CommandLine; CreationTimeMs = $ctMs }',
-    '[Console]::Out.Write(($obj | ConvertTo-Json -Compress))',
-  ].join('; ');
+  let winInspectExe;
   try {
-    const encoded = Buffer.from(script, 'utf16le').toString('base64');
-    const output = execFileSync('powershell.exe', [
-      '-NoProfile',
-      '-NonInteractive',
-      '-EncodedCommand', encoded,
-    ], {
+    winInspectExe = resolveVerifiedWinInspectExe();
+  } catch (err) {
+    return { ok: false, reason: `WinInspect integrity failure: ${err.message}` };
+  }
+  try {
+    const output = execFileSync(winInspectExe, ['--inspect-pid', String(numericPid)], {
       encoding: 'utf8',
       windowsHide: true,
       stdio: ['ignore', 'pipe', 'ignore'],
@@ -185,9 +163,7 @@ function inspectWindowsProcess(pid) {
     });
     return parseWindowsProcessRecord(output);
   } catch (err) {
-    if (err && Number(err.status) === 2) {
-      return { ok: false, reason: 'process is not running' };
-    }
+    if (err && Number(err.status) === 2) return { ok: false, reason: 'process is not running' };
     return { ok: false, reason: 'unable to inspect process identity' };
   }
 }
@@ -197,36 +173,14 @@ async function inspectWindowsProcessAsync(pid) {
   if (!Number.isSafeInteger(numericPid) || numericPid <= 0) {
     return { ok: false, reason: 'invalid process id' };
   }
-  if (fs.existsSync(WIN_INSPECT_EXE)) {
-    try {
-      const { stdout } = await execFileAsync(WIN_INSPECT_EXE, ['--inspect-pid', String(numericPid)], {
-        encoding: 'utf8',
-        windowsHide: true,
-        timeout: PROCESS_INSPECT_TIMEOUT_MS,
-        maxBuffer: 2 * 1024 * 1024,
-      });
-      return parseWindowsProcessRecord(stdout);
-    } catch (err) {
-      if (err && Number(err.code) === 2) return { ok: false, reason: 'process is not running' };
-      return { ok: false, reason: 'unable to inspect process identity' };
-    }
-  }
-  const script = [
-    "$ProgressPreference = 'SilentlyContinue'",
-    '[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)',
-    `$p = Get-CimInstance Win32_Process -Filter 'ProcessId = ${numericPid}'`,
-    'if ($null -eq $p) { exit 2 }',
-    '$ctMs = if ($p.CreationDate) { ([DateTimeOffset]$p.CreationDate).ToUnixTimeMilliseconds() } else { 0 }',
-    '$obj = [PSCustomObject]@{ ProcessId = $p.ProcessId; ExecutablePath = $p.ExecutablePath; CommandLine = $p.CommandLine; CreationTimeMs = $ctMs }',
-    '[Console]::Out.Write(($obj | ConvertTo-Json -Compress))',
-  ].join('; ');
+  let winInspectExe;
   try {
-    const encoded = Buffer.from(script, 'utf16le').toString('base64');
-    const { stdout } = await execFileAsync('powershell.exe', [
-      '-NoProfile',
-      '-NonInteractive',
-      '-EncodedCommand', encoded,
-    ], {
+    winInspectExe = resolveVerifiedWinInspectExe();
+  } catch (err) {
+    return { ok: false, reason: `WinInspect integrity failure: ${err.message}` };
+  }
+  try {
+    const { stdout } = await execFileAsync(winInspectExe, ['--inspect-pid', String(numericPid)], {
       encoding: 'utf8',
       windowsHide: true,
       timeout: PROCESS_INSPECT_TIMEOUT_MS,
@@ -234,9 +188,7 @@ async function inspectWindowsProcessAsync(pid) {
     });
     return parseWindowsProcessRecord(stdout);
   } catch (err) {
-    if (err && Number(err.code) === 2) {
-      return { ok: false, reason: 'process is not running' };
-    }
+    if (err && Number(err.code) === 2) return { ok: false, reason: 'process is not running' };
     return { ok: false, reason: 'unable to inspect process identity' };
   }
 }
