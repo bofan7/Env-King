@@ -241,7 +241,8 @@ function writeEncrypted(target, value) {
   await check('quit: one failing profile cleanup does not abort the remaining loop', async () => {
     const seen = [];
     const sandbox = {
-      process: { kill: () => {}, platform: 'linux' },
+      process: { env: {}, kill: () => {}, platform: 'linux' },
+      killProcessTree: async () => ({ exited: true }),
       console: { warn: () => {}, log: () => {} },
       sleep: makeSleep,
       terminateProcessesUsingProfile: (root) => {
@@ -271,7 +272,8 @@ function writeEncrypted(target, value) {
 
   await check('quit: a bad root no longer throws out of stopAllForQuit (no undefined isolation)', async () => {
     const sandbox = {
-      process: { kill: () => {}, platform: 'linux' },
+      process: { env: {}, kill: () => {}, platform: 'linux' },
+      killProcessTree: async () => ({ exited: true }),
       console: { warn: () => {}, log: () => {} },
       sleep: makeSleep,
       terminateProcessesUsingProfile: () => ({ known: false, pids: [] }),
@@ -292,6 +294,7 @@ function writeEncrypted(target, value) {
   await check('quit: a failing phase still runs live-sync/automation and never backs up a live env', async () => {
     const order = [];
     const sandbox = {
+      process: { env: {} },
       quitting: true,
       quitCleanupPromise: null,
       destroyTray: () => order.push('tray'),
@@ -321,6 +324,7 @@ function writeEncrypted(target, value) {
   await check('quit: a throwing stopAllForQuit still runs every phase and skips the backup', async () => {
     const order = [];
     const sandbox = {
+      process: { env: {} },
       quitting: true,
       quitCleanupPromise: null,
       destroyTray: () => order.push('tray'),
@@ -346,6 +350,7 @@ function writeEncrypted(target, value) {
   await check('quit: backup runs only when every environment stopped', async () => {
     const order = [];
     const sandbox = {
+      process: { env: {} },
       quitting: true,
       quitCleanupPromise: null,
       destroyTray: () => {},

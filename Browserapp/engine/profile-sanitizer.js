@@ -3,6 +3,7 @@
 const { assertProfileId, isLegacyForbiddenKernelPath } = require("../automation/isolation");
 const { normalizeIpLookupChannel } = require("../proxy-forwarder");
 const { profileProxyAssociation, normalizedProxyAssociationId } = require("./proxy-helpers");
+const { normalizeLoginStatus } = require("./account-manager");
 
 const MAX_PROFILE_PROXY_LENGTH = 64 * 1024;
 
@@ -70,6 +71,14 @@ function sanitizeProfile(value) {
     browserEngineId,
     browserControlMode,
     browserExecutablePath: rawBrowserPath ? rawBrowserPath.slice(0, 1024) : null,
+    downloadPath: String(value.downloadPath || "").trim().slice(0, 1024),
+    accountAlias: String(value.accountAlias || platformValue.username || "").trim().slice(0, 200),
+    exclusiveAccountKey: String(value.exclusiveAccountKey || "").trim().slice(0, 240),
+    preventDuplicateAccountLaunch: value.preventDuplicateAccountLaunch !== false,
+    loginStatus: normalizeLoginStatus(value.loginStatus),
+    loginStatusNote: String(value.loginStatusNote || "").slice(0, 500),
+    loginStatusUpdatedAt: value.loginStatusUpdatedAt ? String(value.loginStatusUpdatedAt).slice(0, 40) : null,
+    lastOpenedAt: value.lastOpenedAt ? String(value.lastOpenedAt).slice(0, 40) : null,
     os: String(value.os || value.fingerprint?.os || value.privacy?.fingerprint?.os || "Windows").slice(0, 40),
     location: String(value.location || "Local").slice(0, 80),
     networkMode,

@@ -1766,12 +1766,14 @@ function applyUiTheme(value, persist = true) {
 let savedUiTheme = 'oceanic-fingerprint';
 try {
   savedUiTheme = localStorage.getItem(UI_THEME_KEY) || 'oceanic-fingerprint';
-  const migrated = localStorage.getItem('openbrowser-ui-skin-oceanic-light-default-v1');
+  const migrated = localStorage.getItem('envking-ui-dark-default-v1');
   if (!migrated) {
     savedUiTheme = 'oceanic-fingerprint';
+    uiColorPreference = 'dark';
+    uiColorMode = 'dark';
     localStorage.setItem(UI_THEME_KEY, savedUiTheme);
-    localStorage.setItem(UI_COLOR_MODE_KEY, 'light');
-    localStorage.setItem('openbrowser-ui-skin-oceanic-light-default-v1', '1');
+    localStorage.setItem(UI_COLOR_MODE_KEY, 'dark');
+    localStorage.setItem('envking-ui-dark-default-v1', '1');
   }
 } catch (_) {}
 applyUiTheme(savedUiTheme, false);
@@ -3013,9 +3015,12 @@ function profileEngine(id) { return engineProfiles.find((item) => item.id === id
 function viewMetaFor(view) {
   const map = {
     profiles: ['view.profiles', 'view.profiles.sub'],
+    accounts: ['view.accounts', 'view.accounts.sub'],
     'profile-editor': ['view.profile-editor', 'view.profile-editor.sub'],
     groups: ['view.groups', 'view.groups.sub'],
     proxies: ['view.proxies', 'view.proxies.sub'],
+    kernels: ['view.kernels', 'view.kernels.sub'],
+    diagnostics: ['view.diagnostics', 'view.diagnostics.sub'],
     extensions: ['view.extensions', 'view.extensions.sub'],
     sync: ['view.sync', 'view.sync.sub'],
     rpa: ['view.rpa', 'view.rpa.sub'],
@@ -7806,9 +7811,19 @@ switchView = function(view) {
   if (view === 'system') {
     refreshLocaleChrome();
     try { refreshKernelPanel?.(); } catch (_) {}
+    try { refreshMigrationStatus?.(); } catch (_) {}
     try { refreshApiMcpPage?.().catch(() => setLocalApiStatus?.(false)); } catch (_) {}
     try { refreshCloudPanel?.().catch(() => {}); } catch (_) {}
     updateLocalApiEndpointDisplay();
+  }
+  if (view === 'accounts') {
+    try { refreshAccountsView?.(); } catch (_) {}
+  }
+  if (view === 'kernels') {
+    try { refreshKernelsMatrix?.(); } catch (_) {}
+  }
+  if (view === 'diagnostics') {
+    try { refreshDiagnosticsView?.(); } catch (_) {}
   }
   if (view === 'api-mcp') {
     if (!loadedViews.has('api-mcp')) {

@@ -1,9 +1,10 @@
 <!doctype html>
-<html lang="zh-CN" data-ui-theme="oceanic-fingerprint" data-color-mode="light">
+<html lang="zh-CN" data-ui-theme="oceanic-fingerprint" data-color-mode="dark">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light">
+  <meta name="color-scheme" content="dark light">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' http://127.0.0.1:*; object-src 'none'; base-uri 'self'; form-action 'none';">
   <title>Env King</title>
   <script src="i18n.js?v=20260720-aqua"></script>
   <link rel="icon" type="image/png" href="assets/logo-pixel.png?v=20261002-flat">
@@ -25,11 +26,14 @@
       <div class="brand"><div class="logo"><img src="assets/logo-pixel.png?v=20261002-flat" alt="Env King"></div><div><strong>Env King</strong><small data-i18n="app.brand.sub">LOCAL WORKSPACE</small></div></div>
       <button class="new-browser" id="quick-create"><i data-lucide="plus" aria-hidden="true"></i><span data-i18n="nav.newBrowser">新建浏览器</span></button>
       <nav>
-        <button class="nav active" data-view="profiles"><i data-lucide="layers-3"></i><span data-i18n="nav.profiles">环境管理</span></button>
+        <button class="nav active" data-view="profiles"><i data-lucide="layers-3"></i><span data-i18n="nav.profiles">浏览器环境</span></button>
+        <button class="nav" data-view="accounts"><i data-lucide="user-check"></i><span data-i18n="nav.accounts">账号管理</span></button>
         <button class="nav" data-view="groups"><i data-lucide="folder-kanban"></i><span data-i18n="nav.groups">分组管理</span></button>
-        <button class="nav" data-view="proxies"><i data-lucide="network"></i><span data-i18n="nav.proxies">代理管理</span></button>
+        <button class="nav" data-view="proxies"><i data-lucide="network"></i><span data-i18n="nav.proxies">网络配置</span></button>
+        <button class="nav" data-view="kernels"><i data-lucide="cpu"></i><span data-i18n="nav.kernels">内核管理</span></button>
+        <button class="nav" data-view="diagnostics"><i data-lucide="shield-check"></i><span data-i18n="nav.diagnostics">隐私检测</span></button>
         <button class="nav" data-view="extensions"><i data-lucide="blocks"></i><span data-i18n="nav.extensions">应用中心</span></button>
-        <div class="nav-label" data-i18n="nav.automation">自动化</div>
+        <div class="nav-label" data-i18n="nav.automation">高级与记录</div>
         <button class="nav" data-view="sync"><i data-lucide="panels-top-left"></i><span data-i18n="nav.sync">窗口同步</span></button>
         <button class="nav nav-expand" id="rpa-menu-toggle" type="button" aria-expanded="false" aria-controls="nav-rpa-plus"><i data-lucide="workflow"></i><span data-i18n="nav.rpa">自动脚本</span><i class="nav-chevron" data-lucide="chevron-down" aria-hidden="true"></i></button>
         <div class="nav-sub" id="nav-rpa-plus" style="display: none; padding-left: 12px; border-left: 2px solid var(--ui-border); margin-left: 16px;">
@@ -39,9 +43,9 @@
           <button class="nav nav-child" data-view="rpa" data-rpa-tab="store"><i data-lucide="store"></i><span data-i18n="nav.rpa.store">模板仓库</span></button>
           <button class="nav nav-child" data-view="rpa-guide"><i data-lucide="book-open"></i><span data-i18n="nav.rpa.guide">说明文档</span></button>
         </div>
-                <button class="nav" data-view="api-mcp"><i data-lucide="braces"></i><span data-i18n="nav.api">API & MCP</span></button>
-        <button class="nav" data-view="logs"><i data-lucide="scroll-text"></i><span data-i18n="nav.logs">操作日志</span></button>
-        <button class="nav" data-view="system"><i data-lucide="settings-2"></i><span data-i18n="nav.system">本地设置</span></button>
+        <button class="nav" data-view="api-mcp"><i data-lucide="braces"></i><span data-i18n="nav.api">API & MCP</span></button>
+        <button class="nav" data-view="logs"><i data-lucide="scroll-text"></i><span data-i18n="nav.logs">操作记录</span></button>
+        <button class="nav" data-view="system"><i data-lucide="settings-2"></i><span data-i18n="nav.system">设置</span></button>
       </nav>
       <div class="sidebar-footer">
         <a id="github-link" href="https://github.com/sheying2013/OpenBrowser" data-i18n-title="footer.githubTitle" aria-label="GitHub" rel="noreferrer">
@@ -926,6 +930,113 @@
           </div>
         </section>
 
+        <section class="view" id="view-accounts">
+          <div class="toolbar">
+            <div class="toolbar-left">
+              <button class="primary" id="accounts-refresh-btn" type="button"><i data-lucide="refresh-cw" aria-hidden="true"></i><span>刷新工作区账号状态</span></button>
+            </div>
+            <div id="accounts-summary-text" class="mono-muted">加载工作区账号信息…</div>
+          </div>
+          <div class="storage-settings-card" style="margin-bottom:14px;padding:16px;">
+            <div class="storage-settings-head">
+              <div>
+                <h3>OAuth 授权链接启动</h3>
+                <p>在选定的独立环境中打开 HTTP/HTTPS 授权链接。系统不拦截令牌，操作日志自动脱敏。</p>
+              </div>
+            </div>
+            <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;align-items:center;">
+              <select id="accounts-oauth-profile" style="min-width:200px;"></select>
+              <input id="accounts-oauth-url" type="url" placeholder="https://accounts.example.com/oauth/authorize?..." style="flex:1;min-width:260px;">
+              <button class="primary" id="accounts-oauth-launch" type="button">在指定环境打开</button>
+            </div>
+          </div>
+          <div class="table-card">
+            <table>
+              <thead>
+                <tr>
+                  <th>工作区</th>
+                  <th>账号别名 / 平台</th>
+                  <th>运行状态</th>
+                  <th>确认登录状态</th>
+                  <th>最近打开</th>
+                  <th>磁盘占用</th>
+                  <th>网站数据维护</th>
+                </tr>
+              </thead>
+              <tbody id="accounts-table-body"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="view" id="view-kernels">
+          <div class="toolbar">
+            <div class="toolbar-left">
+              <button class="primary" id="kernels-refresh-btn" type="button"><i data-lucide="refresh-cw" aria-hidden="true"></i><span>重新扫描并校验标准浏览器</span></button>
+            </div>
+            <div id="kernels-matrix-summary" class="mono-muted">正在检查本地可信浏览器…</div>
+          </div>
+          <div class="table-card">
+            <table>
+              <thead>
+                <tr>
+                  <th>浏览器提供者</th>
+                  <th>实际版本</th>
+                  <th>可执行文件路径</th>
+                  <th>来源与完整性验证</th>
+                  <th>真实能力声明</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody id="kernels-matrix-body"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <section class="view" id="view-diagnostics">
+          <div class="toolbar">
+            <div class="toolbar-left" style="flex-wrap:wrap;align-items:center;gap:8px;">
+              <select id="diag-profile-select" style="min-width:200px;"></select>
+              <button class="primary" id="diag-run-btn" type="button"><i data-lucide="shield-check" aria-hidden="true"></i><span>执行只读真实浏览器检测</span></button>
+              <label style="display:flex;align-items:center;gap:5px;font-size:12px;">
+                <input id="diag-allow-external-ip" type="checkbox">
+                <span>允许查询外部 IP 服务</span>
+              </label>
+              <input id="diag-external-ip-url" type="url" value="https://api.ipify.org?format=json" style="width:240px;" title="仅在勾选允许查询外部 IP 时请求此已声明端点">
+            </div>
+          </div>
+          <div class="storage-settings-card" style="margin-bottom:14px;padding:14px;">
+            <p id="diag-result-summary" class="mono-muted" style="margin:0;">请选择工作区并执行只读检测。检测完全基于真实浏览器 Web API 与目录状态，绝不篡改返回值或上传第三方。</p>
+          </div>
+          <div class="table-card" style="margin-bottom:14px;">
+            <table>
+              <thead>
+                <tr>
+                  <th>分类</th>
+                  <th>检测项</th>
+                  <th>实际观测值</th>
+                  <th>状态</th>
+                  <th>说明</th>
+                </tr>
+              </thead>
+              <tbody id="diag-findings-body"></tbody>
+            </table>
+          </div>
+          <div class="settings-grid">
+            <article>
+              <h3>本地诊断历史记录</h3>
+              <ul id="diag-history-list" style="list-style:none;padding:0;margin:0;"></ul>
+            </article>
+            <article>
+              <h3>版本 / 跨环境公开特征对比</h3>
+              <div style="display:flex;gap:8px;margin-bottom:10px;align-items:center;">
+                <select id="diag-compare-profile-select" style="flex:1;"></select>
+                <button class="outline" id="diag-compare-btn" type="button">生成差异</button>
+              </div>
+              <pre id="diag-compare-output" class="mono-muted" style="white-space:pre-wrap;margin:0;">选择目标后点击生成差异。</pre>
+            </article>
+          </div>
+        </section>
+
         <section class="view" id="view-logs">
           <div class="retro-log-window">
             <div class="retro-log-titlebar">
@@ -1114,6 +1225,21 @@
 </article>
 <article><h3>运行时</h3><dl id="runtime-info"></dl></article><article><h3>能力状态</h3><dl><div><dt>真实浏览器进程</dt><dd class="ok">已启用</dd></div><div><dt>独立用户目录</dt><dd class="ok">已启用</dd></div><div><dt>扩展批量加载</dt><dd class="ok">已启用</dd></div><div><dt>Chrome DevTools Protocol</dt><dd class="ok">已启用</dd></div><div><dt>运行模式</dt><dd class="ok">纯本地</dd></div><div><dt>本机接口</dt><dd class="ok" id="local-api-status-endpoint">127.0.0.1 (动态端口)</dd></div></dl></article>
 <article class="storage-settings-card" id="close-action-card"><div class="storage-settings-head"><div><h3 data-i18n="system.close.title">关闭窗口行为</h3><p data-i18n="system.close.desc">控制点击主窗口右上角关闭按钮时，是将程序最小化到系统托盘继续运行后台代理，还是完全退出程序。</p></div><span data-i18n="system.close.label">托盘常驻</span></div><div class="form-row" style="margin-top:12px;display:flex;gap:16px;align-items:center;flex-wrap:wrap;"><label style="display:flex;gap:6px;align-items:center;cursor:pointer;"><input type="radio" name="close-action-radio" value="ask"> <span data-i18n="system.close.ask">每次询问</span></label><label style="display:flex;gap:6px;align-items:center;cursor:pointer;"><input type="radio" name="close-action-radio" value="tray" checked> <span data-i18n="system.close.tray">最小化到系统托盘（保持浏览器与代理运行）</span></label><label style="display:flex;gap:6px;align-items:center;cursor:pointer;"><input type="radio" name="close-action-radio" value="exit"> <span data-i18n="system.close.exit">退出程序（停止所有运行中的环境）</span></label></div><p class="storage-warning" style="margin-top:10px;" data-i18n="system.close.hint">保持后台运行可保证各个浏览器环境的代理链路不中断。如需完全退出，可在系统托盘图标右键选择「彻底退出」。</p></article>
+<article class="storage-settings-card" id="legacy-migration-card">
+  <div class="storage-settings-head">
+    <div>
+      <h3>旧版 OpenBrowser 数据安全迁移与回滚</h3>
+      <p>以只读方式扫描旧版目录，迁移环境元数据与非凭据配置；不修改或删除旧版目录，禁止跨版本降级，必要时支持一键完整回滚。</p>
+    </div>
+    <span>可回滚迁移</span>
+  </div>
+  <div class="storage-path-box"><small>检测到的旧版数据目录</small><code id="migration-detected-summary">点击下方按钮扫描本地旧版目录</code></div>
+  <div class="storage-actions">
+    <button class="outline" id="migration-detect-btn" type="button">扫描旧版目录</button>
+    <button class="primary" id="migration-run-btn" type="button">安全迁移（保留原目录）</button>
+  </div>
+  <ul id="migration-history-list" style="list-style:none;padding:0;margin:12px 0 0;"></ul>
+</article>
 <article class="storage-settings-card"><div class="storage-settings-head"><div><h3>环境缓存与数据位置</h3><p>各环境的 Chrome 用户目录、Cookie、缓存、本地存储、IndexedDB 和会话数据都会保存在这里。</p></div><span>本地保存</span></div><div class="storage-path-box"><small>当前目录</small><code id="profile-storage-path">正在读取...</code></div><div class="storage-actions"><button class="primary" id="choose-profile-storage" type="button">选择新目录</button><button class="outline" id="open-profile-storage" type="button">打开目录</button><button class="outline" id="reset-profile-storage" type="button">恢复默认位置</button></div><p class="storage-warning">修改前请先停止所有环境。新位置在环境下次启动时生效；旧目录中的数据不会自动移动或删除。</p></article></div></section>
       </main>
     </div>
@@ -1588,5 +1714,7 @@
   <script src="ui/ui-api-mcp.js"></script>
   <script src="ui/ui-kernel.js"></script>
   <script src="ui/ui-cloud.js"></script>
+  <script src="ui/ui-accounts.js"></script>
+  <script src="ui/ui-diagnostics.js"></script>
 </body>
 </html>

@@ -7,6 +7,11 @@ const { ChromiumProvider } = require('./chromium-provider');
 const { discoverStandardBrowsers, createProvider } = require('./browser-discovery');
 const { PROVIDER_CAPABILITIES, getCapabilitiesForProvider } = require('./browser-capabilities');
 const {
+  OFFICIAL_UPDATE_CHANNELS,
+  getUpdatePolicyForProvider,
+  checkProviderUpdateStatus,
+} = require('./browser-update-policy');
+const {
   VERIFICATION_STATUS,
   isLegacyForbiddenBinaryPath,
   resolveRealNonLinkFile,
@@ -27,6 +32,9 @@ module.exports = {
   createProvider,
   PROVIDER_CAPABILITIES,
   getCapabilitiesForProvider,
+  OFFICIAL_UPDATE_CHANNELS,
+  getUpdatePolicyForProvider,
+  checkProviderUpdateStatus,
   VERIFICATION_STATUS,
   isLegacyForbiddenBinaryPath,
   resolveRealNonLinkFile,

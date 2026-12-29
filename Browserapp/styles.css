@@ -40,9 +40,8 @@
 
 
 /* =========================================================
-   RETRO DESKTOP UI SKIN (layout, typography, controls and color)
+   ENV KING CONSOLE UTILITIES (clean high-contrast status pills)
    ========================================================= */
-@import url('https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;700&family=Pixelify+Sans:wght@400;500;600;700&display=swap');
 
 
 .env-badge,
@@ -196,3 +195,18 @@
   max-width: 28px !important;
   max-height: 28px !important;
 }
+.badge-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+}
+.badge-pill.is-running { background: rgba(75, 128, 109, 0.2); color: #91b6a8; border-color: #4b806d; }
+.badge-pill.is-stopped { background: rgba(128, 151, 158, 0.14); color: var(--theme-muted, #80979e); }
+.badge-pill.is-danger { background: rgba(138, 72, 72, 0.25); color: #dfa8a8; border-color: #8a4848; }
+.mono-muted { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 11px; color: var(--theme-muted, #80979e); }
+.kernel-cell-path { font-size: 11px; word-break: break-all; display: inline-block; max-width: 320px; }
+.account-login-select { font-size: 11px; padding: 4px 8px; border-radius: 6px; }

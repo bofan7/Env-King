@@ -29,7 +29,11 @@ const {
   createProvider,
   discoverStandardBrowsers,
   verifyBrowserBinary,
+  verifyBrowserBinarySync,
   isLegacyForbiddenBinaryPath,
+  getCapabilitiesForProvider,
+  getUpdatePolicyForProvider,
+  checkProviderUpdateStatus,
 } = require('../browser-providers');
 
 const CFT_META = 'https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json';
@@ -246,17 +250,24 @@ class BrowserKernelManager {
   }
 
   async resolveInstalledAsync(preferredProviderId = null) {
+    const requested = preferredProviderId ? String(preferredProviderId).trim().toLowerCase() : null;
+    if (requested && ![SOURCE_CHROME_STABLE, SOURCE_CFT, SOURCE_CHROMIUM].includes(requested)) {
+      return null;
+    }
     const order = [];
     const pushId = (id) => {
       if (id && [SOURCE_CHROME_STABLE, SOURCE_CFT, SOURCE_CHROMIUM].includes(id) && !order.includes(id)) {
         order.push(id);
       }
     };
-    pushId(preferredProviderId);
-    pushId(this.meta?.source);
-    pushId(SOURCE_CHROME_STABLE);
-    pushId(SOURCE_CFT);
-    pushId(SOURCE_CHROMIUM);
+    if (requested) {
+      pushId(requested);
+    } else {
+      pushId(this.meta?.source);
+      pushId(SOURCE_CHROME_STABLE);
+      pushId(SOURCE_CFT);
+      pushId(SOURCE_CHROMIUM);
+    }
 
     for (const id of order) {
       try {
@@ -274,32 +285,82 @@ class BrowserKernelManager {
             verified: true,
             verification: verified.verification,
             capabilities: provider.getCapabilities(),
+            updatePolicy: getUpdatePolicyForProvider(verified.providerId),
           };
-          this._cachedResolved = resolved;
+          this._cachedByProvider ||= new Map();
+          this._cachedByProvider.set(resolved.providerId, resolved);
+          if (!requested || resolved.providerId === (this.meta?.source || SOURCE_CHROME_STABLE)) {
+            this._cachedResolved = resolved;
+          }
           return resolved;
         }
       } catch (_) {}
     }
-    this._cachedResolved = null;
+    if (!requested) this._cachedResolved = null;
     return null;
   }
 
   resolveInstalled(preferredProviderId = null) {
-    if (preferredProviderId && this._cachedResolved && this._cachedResolved.providerId === preferredProviderId) {
+    const requested = preferredProviderId ? String(preferredProviderId).trim().toLowerCase() : null;
+    if (requested && ![SOURCE_CHROME_STABLE, SOURCE_CFT, SOURCE_CHROMIUM].includes(requested)) {
+      return null;
+    }
+    this._cachedByProvider ||= new Map();
+    if (requested && this._cachedByProvider.has(requested)) {
+      return this._cachedByProvider.get(requested);
+    }
+    if (!requested && this._cachedResolved) {
       return this._cachedResolved;
     }
-    if (!preferredProviderId && this._cachedResolved) {
-      return this._cachedResolved;
+    const order = [];
+    const pushId = (id) => {
+      if (id && [SOURCE_CHROME_STABLE, SOURCE_CFT, SOURCE_CHROMIUM].includes(id) && !order.includes(id)) {
+        order.push(id);
+      }
+    };
+    if (requested) {
+      pushId(requested);
+    } else {
+      pushId(this.meta?.source);
+      pushId(SOURCE_CHROME_STABLE);
+      pushId(SOURCE_CFT);
+      pushId(SOURCE_CHROMIUM);
     }
-    const provider = new ChromeStableProvider({
-      executablePath: this.meta?.source === SOURCE_CHROME_STABLE ? this.meta?.binary : null,
-    });
-    const syncHit = provider.discoverSync();
-    if (syncHit) {
-      this._cachedResolved = syncHit;
-      return syncHit;
+    for (const id of order) {
+      try {
+        const provider = this.getProvider(id);
+        const syncHit = typeof provider.discoverSync === 'function' ? provider.discoverSync() : null;
+        if (syncHit && !isWayfernKernel(syncHit)) {
+          syncHit.updatePolicy = getUpdatePolicyForProvider(id);
+          this._cachedByProvider.set(id, syncHit);
+          if (!requested || id === (this.meta?.source || SOURCE_CHROME_STABLE)) {
+            this._cachedResolved = syncHit;
+          }
+          return syncHit;
+        }
+      } catch (_) {}
     }
     return null;
+  }
+
+  verifyCustomExecutableSync(binaryPath, options = {}) {
+    const raw = String(binaryPath || '').trim();
+    if (!raw || isWayfernKernel({ path: raw }) || isLegacyForbiddenBinaryPath(raw)) {
+      return {
+        ok: false,
+        status: 'integrity-error',
+        reason: `已拒绝旧版或第三方定制内核路径: ${raw}`,
+        executablePath: raw || null,
+      };
+    }
+    const providerId = String(options.providerId || SOURCE_CHROMIUM).trim().toLowerCase();
+    return verifyBrowserBinarySync(raw, {
+      providerId,
+      allowCustomInstallDir: true,
+      expectedSha256: options.expectedSha256 || null,
+      userBuilt: Boolean(options.userBuilt),
+      computeHash: false,
+    });
   }
 
   kernelIntegrityRoot() {
@@ -440,10 +501,15 @@ class BrowserKernelManager {
   async setCustomBinary(binaryPath, options = {}) {
     const providerId = options.providerId || SOURCE_CHROMIUM;
     const probe = await this.probeBrowserBinary(binaryPath, { ...options, providerId });
-    const detectedProvider = probe.verification?.status === 'official-signature-verified'
-      && /Google Chrome/i.test(String(probe.verification?.productName || ''))
-      ? SOURCE_CHROME_STABLE
-      : providerId;
+    const detectedProvider = (
+      providerId === SOURCE_CFT || /for testing/i.test(String(probe.verification?.productName || ''))
+    )
+      ? SOURCE_CFT
+      : (probe.verification?.status === 'official-signature-verified'
+        && /Google Chrome/i.test(String(probe.verification?.productName || ''))
+        && providerId !== SOURCE_CHROMIUM
+        ? SOURCE_CHROME_STABLE
+        : providerId);
     this.meta.binary = probe.path;
     this.meta.version = probe.version;
     this.meta.source = detectedProvider;
@@ -471,34 +537,95 @@ class BrowserKernelManager {
       verified: true,
       verification: probe.verification,
       capabilities: createProvider(detectedProvider).getCapabilities(),
+      updatePolicy: getUpdatePolicyForProvider(detectedProvider),
     };
+    this._cachedByProvider ||= new Map();
+    this._cachedByProvider.set(detectedProvider, this._cachedResolved);
     await this.saveMeta();
     return { ...this._cachedResolved, validation: probe };
   }
 
-  async checkUpdate() {
+  async checkUpdate(options = {}) {
     await this.loadMeta();
-    const installed = await this.resolveInstalledAsync();
-    const provider = this.getProvider(installed?.providerId || SOURCE_CHROME_STABLE);
-    const updateStatus = await provider.getUpdateStatus();
+    const targetId = String(options.providerId || this.meta?.source || SOURCE_CHROME_STABLE).toLowerCase();
+    const installed = await this.resolveInstalledAsync(targetId);
+    const provider = this.getProvider(targetId);
+    const providerUpdateStatus = await provider.getUpdateStatus();
+    const policyStatus = await checkProviderUpdateStatus(
+      targetId,
+      installed?.version || null,
+      { onlineCheck: options.onlineCheck === true, fetchImpl: options.fetchImpl },
+    );
     return {
       installed,
-      remote: null,
-      needsUpdate: false,
-      upToDate: Boolean(installed),
+      remote: policyStatus.remoteVersion ? { version: policyStatus.remoteVersion, url: policyStatus.sourceUrl } : null,
+      needsUpdate: Boolean(policyStatus.updateAvailable),
+      upToDate: Boolean(installed) && !policyStatus.updateAvailable,
       autoDownload: false,
-      updateStatus,
+      updateStatus: providerUpdateStatus,
+      policyStatus,
     };
   }
 
   async discoverAll() {
-    return discoverStandardBrowsers({
-      chromeForTesting: this.meta?.providers?.[SOURCE_CFT] ? { executablePath: this.meta.providers[SOURCE_CFT].path } : undefined,
+    const discovered = await discoverStandardBrowsers({
+      chromeForTesting: this.meta?.providers?.[SOURCE_CFT] ? { executablePath: this.meta.providers[SOURCE_CFT].path, expectedSha256: this.meta.providers[SOURCE_CFT].sha256 || null } : undefined,
       chromium: this.meta?.providers?.[SOURCE_CHROMIUM] ? {
         executablePath: this.meta.providers[SOURCE_CHROMIUM].path,
+        expectedSha256: this.meta.providers[SOURCE_CHROMIUM].sha256 || null,
         userBuilt: this.meta.providers[SOURCE_CHROMIUM].userBuilt,
       } : undefined,
     });
+    const byId = new Map(discovered.map((entry) => [entry.providerId, entry]));
+    const providers = [SOURCE_CHROME_STABLE, SOURCE_CFT, SOURCE_CHROMIUM].map((id) => {
+      const hit = byId.get(id) || null;
+      const cfg = this.meta?.providers?.[id] || null;
+      const caps = getCapabilitiesForProvider(id);
+      const updatePolicy = getUpdatePolicyForProvider(id);
+      return {
+        providerId: id,
+        displayName: caps?.displayName || kernelDisplayName(id),
+        installed: Boolean(hit && hit.verified && hit.verification?.ok),
+        isDefault: (this.meta?.source || SOURCE_CHROME_STABLE) === id,
+        path: hit?.path || cfg?.path || null,
+        version: hit?.version || cfg?.version || null,
+        verificationStatus: hit?.verification?.status || (cfg?.path ? 'unverified' : 'not-configured'),
+        verificationReason: hit?.verification?.reason || (cfg?.path ? 'Configured binary failed verification' : '尚未配置或未检测到标准安装'),
+        publisher: hit?.verification?.signature?.publisher || null,
+        signatureStatus: hit?.verification?.signature?.status || null,
+        sha256: hit?.verification?.sha256 || cfg?.sha256 || null,
+        userBuilt: Boolean(cfg?.userBuilt),
+        capabilities: caps,
+        updatePolicy,
+      };
+    });
+    return {
+      defaultProviderId: this.meta?.source || SOURCE_CHROME_STABLE,
+      providers,
+      raw: discovered,
+    };
+  }
+
+  async setDefaultProvider(providerId) {
+    const id = String(providerId || '').trim().toLowerCase();
+    if (![SOURCE_CHROME_STABLE, SOURCE_CFT, SOURCE_CHROMIUM].includes(id)) {
+      throw new Error(`不支持的标准内核标识：${providerId}`);
+    }
+    const resolved = await this.resolveInstalledAsync(id);
+    if (!resolved) {
+      const caps = getCapabilitiesForProvider(id);
+      throw new Error(`未能发现已验证的 ${caps?.displayName || id}，请先安装或配置合法路径 (${caps?.officialDownloadUrl || ''})`);
+    }
+    this.meta.source = id;
+    this.meta.binary = resolved.path;
+    this.meta.version = resolved.version;
+    this.meta.verification = resolved.verification || null;
+    this.meta.updatedAt = new Date().toISOString();
+    this._cachedByProvider ||= new Map();
+    this._cachedByProvider.set(id, resolved);
+    this._cachedResolved = resolved;
+    await this.saveMeta();
+    return resolved;
   }
 }
 

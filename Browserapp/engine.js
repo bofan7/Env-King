@@ -9,6 +9,12 @@ const { spawn } = require('child_process');
 const cdp = require('./cdp');
 const { mergeFlags, appendFlagValue, LIST_VALUE_FLAGS } = require('./automation/command-line-flags');
 const { DEFAULT_PROBE_ATTEMPT_TIMEOUT_MS, DEFAULT_PROBE_TOTAL_TIMEOUT_MS } = require('./engine/proxy-probe-runner');
+const {
+  normalizeLoginStatus,
+  findConflictingRunningAccount,
+  validateOAuthUrl,
+  getProfileStorageStats,
+} = require('./engine/account-manager');
 const { addChromeStoreExtension } = require('./store-extension');
 const { reconcileOnConnection, portConnection } = require('./extension-pipe');
 let proxyForwarderModule = {};
@@ -1414,8 +1420,19 @@ class BrowserEngine {
     return kernel;
   }
 
-  async checkKernelUpdate() {
-    return this.kernelManager.checkUpdate();
+  async checkKernelUpdate(options = {}) {
+    return this.kernelManager.checkUpdate(options);
+  }
+
+  async discoverBrowsers() {
+    await this.kernelManager.loadMeta();
+    return this.kernelManager.discoverAll();
+  }
+
+  async setDefaultBrowserProvider(providerId) {
+    const resolved = await this.kernelManager.setDefaultProvider(providerId);
+    this.emit({ type: 'kernel-ready', kernel: resolved });
+    return resolved;
   }
 
   async setCustomKernel(binaryPath, options = {}) {
@@ -2450,6 +2467,12 @@ class BrowserEngine {
           number: profileNumber,
           name: `${source.name || source.id} (Copy)`,
           cookies: '',
+          accountAlias: '',
+          exclusiveAccountKey: '',
+          loginStatus: 'unknown',
+          loginStatusNote: '',
+          loginStatusUpdatedAt: null,
+          lastOpenedAt: null,
           platform: {
             ...(source.platform || {}),
             username: '',
@@ -2620,6 +2643,7 @@ class BrowserEngine {
   profileRoot(id) { return path.join(this.profileDataRootPath, assertProfileId(id)); }
 
   browserSelection(profile = null) {
+    const requestedId = profile?.browserEngineId || null;
     if (profile?.browserExecutablePath) {
       if (isLegacyForbiddenKernelPath(profile.browserExecutablePath) || isWayfernKernel({ path: profile.browserExecutablePath })) {
         return {
@@ -2628,8 +2652,33 @@ class BrowserEngine {
           message: `已拒绝环境配置中的旧版或第三方定制内核路径 (${profile.browserExecutablePath})。`,
         };
       }
+      const verifyTargetId = requestedId || 'chromium';
+      const customVerification = this.kernelManager.verifyCustomExecutableSync(profile.browserExecutablePath, {
+        providerId: verifyTargetId,
+        userBuilt: verifyTargetId === 'chromium',
+      });
+      if (!customVerification.ok) {
+        return {
+          mode: 'blocked',
+          browser: null,
+          message: `自定义浏览器路径校验失败 (${customVerification.status})：${customVerification.reason}`,
+        };
+      }
+      return {
+        mode: 'verified-standard',
+        browser: {
+          name: customVerification.productName || verifyTargetId,
+          providerId: verifyTargetId,
+          source: verifyTargetId,
+          path: customVerification.realPath || customVerification.executablePath,
+          version: customVerification.version || 'unknown',
+          independent: true,
+          verified: true,
+          verification: customVerification,
+          capabilities: this.kernelManager.getProvider(verifyTargetId).getCapabilities(),
+        },
+      };
     }
-    const requestedId = profile?.browserEngineId || 'chrome-stable';
     const resolved = this.kernelManager.resolveInstalled(requestedId);
     if (resolved) {
       if (isLegacyForbiddenKernelPath(resolved.path) || isWayfernKernel(resolved)) {
@@ -2648,6 +2697,13 @@ class BrowserEngine {
         };
       }
       return { mode: 'verified-standard', browser: resolved };
+    }
+    if (requestedId && requestedId !== 'chrome-stable') {
+      return {
+        mode: 'blocked',
+        browser: null,
+        message: `当前环境指定的标准内核 (${requestedId}) 未配置或未通过来源校验，请先在「内核管理」完成安装与验证。`,
+      };
     }
     return {
       mode: 'blocked',
@@ -2783,6 +2839,124 @@ class BrowserEngine {
     return { success: true, id };
   }
 
+  /** Compute disk breakdown for a workspace (non-sensitive sizes only). */
+  async getProfileStorageStats(profileId) {
+    const id = assertProfileId(profileId);
+    const root = this.profileRoot(id);
+    const stats = await getProfileStorageStats(root);
+    return {
+      id,
+      root,
+      running: this.running.has(id),
+      ...stats,
+    };
+  }
+
+  /**
+   * Selective cleanup for a stopped profile: scope = 'cache' | 'cookies' | 'storage' | 'all'
+   */
+  async clearProfileSiteData(profileId, scope = 'cache') {
+    const id = assertProfileId(profileId);
+    const mode = String(scope || 'cache').trim().toLowerCase();
+    if (!['cache', 'cookies', 'storage', 'all'].includes(mode)) {
+      throw new Error(`Unsupported cleanup scope: ${scope}`);
+    }
+    if (this.running.has(id) || this.starting.has(id) || this.stopping.has(id)) {
+      throw new Error('请先关闭窗口再执行数据清理');
+    }
+    const root = this.profileRoot(id);
+    const base = path.join(root, 'Default');
+    if (mode === 'cache' || mode === 'all') {
+      await this.clearProfileCache(root);
+    }
+    if (mode === 'cookies' || mode === 'all') {
+      for (const name of [path.join('Network', 'Cookies'), path.join('Network', 'Cookies-journal'), 'Cookies', 'Cookies-journal']) {
+        const target = await assertSafeProfileChild(root, path.join(base, name));
+        await fsp.rm(target, { recursive: true, force: true }).catch(() => {});
+      }
+      const profile = this.profiles.get(id);
+      if (profile) {
+        profile.cookies = '';
+        profile.loginStatus = 'logged_out';
+        profile.loginStatusUpdatedAt = new Date().toISOString();
+        profile.updatedAt = profile.loginStatusUpdatedAt;
+        this.profiles.set(id, profile);
+        await this.persist().catch(() => {});
+      }
+    }
+    if (mode === 'storage' || mode === 'all') {
+      for (const name of ['Local Storage', 'Session Storage', 'IndexedDB', 'Service Worker', 'Storage']) {
+        const target = await assertSafeProfileChild(root, path.join(base, name));
+        await fsp.rm(target, { recursive: true, force: true }).catch(() => {});
+      }
+    }
+    return this.getProfileStorageStats(id);
+  }
+
+  /**
+   * Explicitly update user-confirmed login state metadata without touching browser credentials.
+   * Never equates `running` status with `loginStatus`.
+   */
+  async setProfileLoginStatus(profileId, payload = {}) {
+    const id = assertProfileId(profileId);
+    const current = this.getProfile(id) || this.profiles.get(id);
+    if (!current) throw new Error(`Profile not found: ${id}`);
+    const next = this.sanitizeProfile({
+      ...current,
+      ...(payload.accountAlias !== undefined ? { accountAlias: String(payload.accountAlias || '').trim() } : {}),
+      ...(payload.exclusiveAccountKey !== undefined ? { exclusiveAccountKey: String(payload.exclusiveAccountKey || '').trim() } : {}),
+      ...(payload.preventDuplicateAccountLaunch !== undefined ? { preventDuplicateAccountLaunch: Boolean(payload.preventDuplicateAccountLaunch) } : {}),
+      loginStatus: payload.loginStatus !== undefined ? normalizeLoginStatus(payload.loginStatus) : current.loginStatus,
+      loginStatusNote: payload.loginStatusNote !== undefined ? String(payload.loginStatusNote || '').slice(0, 500) : current.loginStatusNote,
+      loginStatusUpdatedAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    });
+    const res = await this.saveProfile(next);
+    return res?.profile || next;
+  }
+
+  /**
+   * Open an OAuth authorization URL strictly inside the selected isolated profile.
+   * Validates http/https, rejects embedded credentials, and never logs raw tokens/codes.
+   */
+  async openOAuthUrlInProfile(profileId, rawUrl, options = {}) {
+    const id = assertProfileId(profileId);
+    const profile = this.getProfile(id) || this.profiles.get(id);
+    if (!profile) throw new Error(`Profile not found: ${id}`);
+    const validated = validateOAuthUrl(rawUrl);
+    this.emit({
+      type: 'oauth-launch',
+      id,
+      redactedUrl: validated.redactedUrl,
+      host: validated.host,
+      at: new Date().toISOString(),
+    });
+    const item = this.running.get(id);
+    if (!item) {
+      await this.start({ ...profile, startUrl: validated.url }, options);
+      return { success: true, id, launchedNewWindow: true, redactedUrl: validated.redactedUrl };
+    }
+    if (item.controlMode === 'advanced' && item.port) {
+      try {
+        await cdp.openUrl(item.port, validated.url);
+        return { success: true, id, launchedNewWindow: false, mode: 'cdp', redactedUrl: validated.redactedUrl };
+      } catch (_) {}
+    }
+    // Standard mode (or CDP unavailable): pass the URL to the exact same verified binary with same --user-data-dir.
+    const browser = item.browser || this.chooseBrowser(profile);
+    const activeProvider = this.kernelManager.getProvider(browser.providerId || browser.source || 'chrome-stable', {
+      executablePath: browser.path,
+    });
+    const headless = /^(1|true|new)$/i.test(String(process.env.OPENBROWSER_HEADLESS || '').trim());
+    await activeProvider.launch({
+      executablePath: item.launchBinary || browser.path,
+      args: [`--user-data-dir=${item.root}`, validated.url],
+      windowsHide: headless,
+      stdio: ['ignore', 'ignore', 'ignore'],
+    });
+    return { success: true, id, launchedNewWindow: false, mode: 'standard-args', redactedUrl: validated.redactedUrl };
+  }
+
   async enforceDataRetention(root, profile) {
     const base = path.join(root, 'Default'); const targets = [];
     const add = (...names) => targets.push(...names.map((name) => path.join(base, name)));
@@ -2839,6 +3013,15 @@ class BrowserEngine {
     else delete prefs.webkit.webprefs.default_font_size;
     prefs.bookmark_bar ||= {};
     prefs.bookmark_bar.show_on_all_tabs = Boolean(profile.advanced.showBookmarkBar);
+    if (profile.downloadPath) {
+      const safeDownloadDir = path.resolve(String(profile.downloadPath));
+      if (!isSystemBrowserDataRoot(safeDownloadDir)) {
+        await fsp.mkdir(safeDownloadDir, { recursive: true }).catch(() => {});
+        prefs.download ||= {};
+        prefs.download.default_directory = safeDownloadDir;
+        prefs.download.prompt_for_download = false;
+      }
+    }
     if (profile.advanced.blockRestoreDialog) {
       prefs.session ||= {};
       prefs.session.restore_on_startup = profile.advanced.tabMode === 'restore' || profile.advanced.restoreSession ? 1 : 5;
@@ -5015,12 +5198,23 @@ class BrowserEngine {
     return item;
   }
 
-  async start(raw) {
+  async start(raw, options = {}) {
     const candidate = this.restoreStoredProxyCredentials(
       this.resolveStoredProxyProfile(this.sanitizeProfile(raw)),
       raw,
     );
     const id = candidate.id;
+    if (candidate.preventDuplicateAccountLaunch !== false && !options?.ignoreAccountConflict) {
+      const conflict = findConflictingRunningAccount(this.running, this.starting, this.profiles, candidate);
+      if (conflict) {
+        const err = new Error(
+          `账号「${conflict.conflictingAccountAlias || conflict.accountKey}」已在环境「${conflict.conflictingProfileName}」(${conflict.conflictingProfileId}) 中运行，已阻止重复打开。`,
+        );
+        err.code = 'ACCOUNT_CONFLICT_RUNNING';
+        err.conflict = conflict;
+        throw err;
+      }
+    }
     let waitedForDelete = false;
     while (this._deletingProfileIds?.has(id)) {
       waitedForDelete = true;
@@ -5272,7 +5466,8 @@ class BrowserEngine {
     const controlMode = (profile.browserControlMode === 'advanced' || this.browserControlMode === 'advanced')
       ? 'advanced'
       : 'standard';
-    const extensions = controlMode === 'advanced' ? this.assignedExtensions(profile.id) : [];
+    const assignedExts = this.assignedExtensions(profile.id);
+    const extensions = controlMode === 'advanced' ? assignedExts : [];
     currentStage = 'kernel'; this.emitStartProgress(profile.id, 'kernel', 30, '正在校验标准浏览器内核…');
     if (!this.kernelStatus().installed) {
       await this.ensureKernelBootstrap();
@@ -5457,7 +5652,21 @@ class BrowserEngine {
       args = appendFlagValue(args, 'disable-features', disabledFeatures.join(','));
     }
     // Standard mode with Chrome Stable does not use --load-extension or marker extensions.
-    const loadPaths = controlMode === 'advanced' && activeProvider.getCapabilities()?.unpackedExtensionsCli
+    const providerCaps = activeProvider.getCapabilities();
+    const wantsUnpackedExtensions = assignedExts.some((entry) => entry?.path && fs.existsSync(entry.path));
+    if (wantsUnpackedExtensions && (!providerCaps?.unpackedExtensionsCli || controlMode !== 'advanced')) {
+      const extWarning = !providerCaps?.unpackedExtensionsCli
+        ? `${browser.name} 不支持通过命令行 (--load-extension) 加载本地未打包扩展，已在本次启动中跳过。如需此能力请切换为 Chrome for Testing 或 Chromium。`
+        : '当前环境处于普通安全模式，未开启命令行扩展加载（仅在高级控制模式下可用）。';
+      this.emit({
+        type: 'extension-capability-warning',
+        id: profile.id,
+        providerId: browser.providerId || browser.source,
+        controlMode,
+        message: extWarning,
+      });
+    }
+    const loadPaths = controlMode === 'advanced' && providerCaps?.unpackedExtensionsCli
       ? extensions.map((entry) => entry.path).filter((p) => p && fs.existsSync(p))
       : [];
     const finalArgs = loadPaths.length ? mergeLoadExtensionArgs(args, loadPaths) : args;
@@ -5688,6 +5897,16 @@ class BrowserEngine {
       console.log(`[envking-launch-timing] id=${profile.id} ${JSON.stringify(launchTimings)}`);
     }
     this.startRunningWatch(item);
+    try {
+      const latest = this.profiles.get(profile.id) || profile;
+      latest.lastOpenedAt = new Date().toISOString();
+      this.profiles.set(profile.id, latest);
+      if (this.usingSqlite && this.sqliteStore?.isOpen) {
+        this.sqliteStore.saveProfile(latest);
+      } else {
+        await this.persist().catch(() => {});
+      }
+    } catch (_) {}
     currentStage = 'ready'; this.emitStartProgress(profile.id, 'ready', 100, '启动完成');
     this.emit({ type: 'status', id: profile.id, running: true, blocked: false, ...this.publicRunning(profile.id) });
     return this.publicRunning(profile.id);
@@ -5714,7 +5933,7 @@ class BrowserEngine {
           this.retainBlockedStartup(profile, startupResources, error, lifecycleGeneration, cleanupResult);
         }
       }
-      const kernelVer = browser?.version || (isOpenBrowser148(browser) ? '148' : 'system');
+      const kernelVer = browser?.version || 'standard';
       if (error && typeof error === 'object') {
         error.profileId = profile.id;
         error.stage = currentStage;

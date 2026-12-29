@@ -325,6 +325,26 @@ async function main() {
     assert.ok(!/失败|wayfern|missing|未找到内核/i.test(persisted.kernelText), `Unexpected kernel prompt after reopen: ${persisted.kernelText}`);
     screenshots.reopenedPersisted = await saveShot(ws, 'gui-05-reopened-persisted.png');
 
+    // Verify Phase 5 dark views: Kernels, Accounts, and Privacy Diagnostics
+    await evalUi(ws, `document.querySelector('.nav[data-view="kernels"]').click()`);
+    await waitForSelector(ws, '#kernels-matrix-body tr');
+    await evalUi(ws, `new Promise((r) => setTimeout(r, 500))`);
+    const kernelMatrixText = await evalUi(ws, `document.getElementById('kernels-matrix-body')?.innerText || ''`);
+    assert.ok(kernelMatrixText.includes('Google Chrome Stable') && kernelMatrixText.includes('官方签名已验证'), `Unexpected kernel matrix: ${kernelMatrixText}`);
+    screenshots.kernelsDark = await saveShot(ws, 'gui-06-kernels-dark.png');
+
+    await evalUi(ws, `document.querySelector('.nav[data-view="accounts"]').click()`);
+    await waitForSelector(ws, '#accounts-table-body tr');
+    await evalUi(ws, `new Promise((r) => setTimeout(r, 300))`);
+    screenshots.accountsDark = await saveShot(ws, 'gui-07-accounts-dark.png');
+
+    await evalUi(ws, `document.querySelector('.nav[data-view="diagnostics"]').click()`);
+    await waitForSelector(ws, '#diag-run-btn');
+    await evalUi(ws, `new Promise((r) => setTimeout(r, 300))`);
+    const diagOptCount = await evalUi(ws, `document.querySelectorAll('#diag-profile-select option').length`);
+    assert.ok(diagOptCount >= 2, `Expected >=2 options in #diag-profile-select, got ${diagOptCount}`);
+    screenshots.diagnosticsDark = await saveShot(ws, 'gui-08-diagnostics-dark.png');
+
     try { ws.close(); } catch (_) {}
     ws = null;
     await stopVerifiedElectron(child2.pid, meta2?.creationTimeMs);

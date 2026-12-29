@@ -35,6 +35,13 @@ const { validateDataRootIsolationSecure, ensureDataRootIsolationSecure, assertPr
 const { killProcessTree } = require('./automation/protocol/cross-platform');
 const { createCrashHandler, buildHelperProcessGoneReport } = require('./automation/crash-report');
 const { writeBrowserStartupDiagnostic } = require('./engine/diagnostics');
+const { DiagnosticHistoryStore, runRealProfileDiagnosticCapture } = require('./diagnostics/permission-audit');
+const {
+  detectLegacyOpenBrowserData,
+  migrateLegacyOpenBrowserData,
+  listLegacyMigrations,
+  rollbackLegacyMigration,
+} = require('./automation/legacy-migration');
 
 const appDataRoot = app.getPath('appData');
 const userDataRoot = process.env.ENV_KING_USER_DATA
@@ -918,8 +925,8 @@ function closeActionStrings() {
       quit: '退出程序',
       remember: '记住我的选择',
       trayShow: '显示主窗口',
-      trayQuit: '退出 OpenBrowser',
-      trayTooltip: 'OpenBrowser 正在后台运行，点击恢复主窗口',
+      trayQuit: '退出 Env King',
+      trayTooltip: 'Env King 正在后台运行，点击恢复主窗口',
     };
   }
   return {
@@ -927,9 +934,9 @@ function closeActionStrings() {
     minimize: 'Minimize to tray',
     quit: 'Quit',
     remember: 'Remember my choice',
-    trayShow: 'Show OpenBrowser',
-    trayQuit: 'Quit OpenBrowser',
-    trayTooltip: 'OpenBrowser is running in the background — click to restore',
+    trayShow: 'Show Env King',
+    trayQuit: 'Quit Env King',
+    trayTooltip: 'Env King is running in the background — click to restore',
   };
 }
 
@@ -1707,8 +1714,8 @@ app.whenReady().then(async () => {
   if (process.env.ENV_KING_PERF_TIMING === '1') {
     console.log(`[envking-timing] app-ready=${Date.now()}`);
   }
-  try { app.setName('OpenBrowser'); } catch (_) { /* ignore */ }
-  try { process.title = 'OpenBrowser'; } catch (_) { /* ignore */ }
+  try { app.setName('Env King'); } catch (_) { /* ignore */ }
+  try { process.title = 'Env King'; } catch (_) { /* ignore */ }
   if (process.platform === 'darwin' && app.dock) {
     // Software Dock / shortcut icon = logo-pixel (not browser logo-native)
     try {
@@ -1883,9 +1890,11 @@ app.whenReady().then(async () => {
     return { success: true, theme: themeId, colorMode };
   });
   registerTrustedIpc('kernel:status', () => engine.kernelStatus());
+  registerTrustedIpc('kernel:discover', () => engine.discoverBrowsers());
+  registerTrustedIpc('kernel:set-provider', (_event, providerId) => engine.setDefaultBrowserProvider(String(providerId || '')));
   registerTrustedIpc('kernel:download', async (_event, force) => engine.ensureIndependentKernel(Boolean(force)));
-  registerTrustedIpc('kernel:check-update', async () => engine.checkKernelUpdate());
-  registerTrustedIpc('kernel:set-custom', async (_event, binaryPath) => engine.setCustomKernel(String(binaryPath || '')));
+  registerTrustedIpc('kernel:check-update', async (_event, opts) => engine.checkKernelUpdate(opts || {}));
+  registerTrustedIpc('kernel:set-custom', async (_event, binaryPath, opts) => engine.setCustomKernel(String(binaryPath || ''), opts || {}));
   registerTrustedIpc('kernel:policy', async (_event, policy) => engine.setKernelPolicy(policy || {}));
   registerTrustedIpc('kernel:choose-custom', async () => {
     const result = await dialog.showOpenDialog({
@@ -2009,9 +2018,62 @@ app.whenReady().then(async () => {
   registerTrustedIpc('profiles:empty-trash', async (_event, payload) => {
     return engine.emptyTrash(payload?.deleteData !== false);
   });
-  registerTrustedIpc('profiles:start', (_event, profile) => engine.start(profile));
+  registerTrustedIpc('profiles:start', (_event, profile, opts) => engine.start(profile, opts || {}));
   registerTrustedIpc('profiles:stop', (_event, id) => engine.stop(id));
   registerTrustedIpc('profiles:clear-cache-cookies', (_event, id) => engine.clearProfileCacheAndCookies(id));
+  registerTrustedIpc('profiles:storage-stats', (_event, id) => engine.getProfileStorageStats(id));
+  registerTrustedIpc('profiles:clear-site-data', (_event, payload) => engine.clearProfileSiteData(payload?.profileId, payload?.scope));
+  registerTrustedIpc('profiles:set-login-status', (_event, payload) => engine.setProfileLoginStatus(payload?.profileId, payload || {}));
+  registerTrustedIpc('profiles:open-oauth', (_event, payload) => engine.openOAuthUrlInProfile(payload?.profileId, payload?.url, payload?.options || {}));
+
+  const diagHistoryStore = new DiagnosticHistoryStore(userDataRoot);
+  registerTrustedIpc('diagnostics:run', async (_event, payload = {}) => {
+    const id = assertProfileId(payload.profileId);
+    const profile = engine.getProfile(id) || engine.profiles.get(id);
+    if (!profile) throw new Error(`未找到环境 ${id}`);
+    const browser = engine.chooseBrowser(profile);
+    const allProfiles = [...engine.profiles.values()];
+    const report = await runRealProfileDiagnosticCapture({
+      profile,
+      profileRoot: engine.profileRoot(id),
+      profileDataRoot: engine.getProfileDataRoot(),
+      allProfiles,
+      browser,
+      running: engine.running.has(id),
+      allowExternalIpCheck: Boolean(payload.allowExternalIpCheck),
+      ipEndpoint: payload.ipEndpoint || null,
+      headless: payload.headless !== false,
+    });
+    await diagHistoryStore.append(id, report);
+    return report;
+  });
+  registerTrustedIpc('diagnostics:history', (_event, profileId) => diagHistoryStore.list(assertProfileId(profileId)));
+  registerTrustedIpc('diagnostics:compare', async (_event, payload = {}) => {
+    const listA = await diagHistoryStore.list(assertProfileId(payload.profileIdA));
+    const listB = await diagHistoryStore.list(assertProfileId(payload.profileIdB || payload.profileIdA));
+    const reportA = listA.find((r) => r.id === payload.reportIdA) || listA[payload.indexA || 0] || null;
+    const reportB = listB.find((r) => r.id === payload.reportIdB) || listB[payload.indexB || (payload.profileIdB && payload.profileIdB !== payload.profileIdA ? 0 : 1)] || null;
+    return {
+      reportA,
+      reportB,
+      diffs: diagHistoryStore.diffReports(reportA, reportB),
+    };
+  });
+  registerTrustedIpc('migration:detect', (_event, opts) => detectLegacyOpenBrowserData(opts || {}));
+  registerTrustedIpc('migration:run', async (_event, payload = {}) => {
+    const installed = engine.kernelManager?.resolveInstalled?.();
+    const majorMatch = String(installed?.version || '').match(/^(\d{2,3})/);
+    return migrateLegacyOpenBrowserData({
+      sourceProfiles: payload.sourceProfiles,
+      sourceDataDir: payload.sourceDataDir || null,
+      targetEngine: engine,
+      userDataDir: userDataRoot,
+      targetBrowserMajor: majorMatch ? parseInt(majorMatch[1], 10) : null,
+      copyNonCredentialData: payload.copyNonCredentialData !== false,
+    });
+  });
+  registerTrustedIpc('migration:list', () => listLegacyMigrations(userDataRoot));
+  registerTrustedIpc('migration:rollback', (_event, migrationId) => rollbackLegacyMigration(String(migrationId || ''), { targetEngine: engine, userDataDir: userDataRoot }));
   registerTrustedIpc('profiles:status', () => engine.status());
   registerTrustedIpc('profiles:query', (_event, options) => engine.queryProfilesPage(options));
   registerTrustedIpc('profiles:get', (_event, id) => engine.getProfile(id));

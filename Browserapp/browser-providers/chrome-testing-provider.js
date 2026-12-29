@@ -3,7 +3,7 @@
 const fs = require('fs');
 const { BrowserProvider, stopVerifiedBrowserProcess } = require('./browser-provider');
 const { getCapabilitiesForProvider } = require('./browser-capabilities');
-const { verifyBrowserBinary } = require('./binary-verification');
+const { verifyBrowserBinary, verifyBrowserBinarySync } = require('./binary-verification');
 const { isPidAlive } = require('../automation/isolation');
 const { spawn } = require('child_process');
 
@@ -31,6 +31,42 @@ class ChromeTestingProvider extends BrowserProvider {
       verified: verification.ok,
       verification,
     }];
+  }
+
+  discoverSync() {
+    if (!this.customPath || !fs.existsSync(this.customPath)) return null;
+    const verification = this.validateSync(this.customPath);
+    if (!verification.ok) return null;
+    return {
+      providerId: this.id,
+      id: this.id,
+      name: 'Google Chrome for Testing',
+      source: this.id,
+      path: verification.realPath || verification.executablePath,
+      version: verification.version || 'cft',
+      independent: true,
+      verified: true,
+      verification,
+      capabilities: this.getCapabilities(),
+    };
+  }
+
+  validateSync(candidatePath = null) {
+    const target = candidatePath || this.customPath;
+    if (!target) {
+      return {
+        ok: false,
+        status: 'unverified',
+        reason: 'Chrome for Testing path is not configured',
+        executablePath: null,
+      };
+    }
+    return verifyBrowserBinarySync(target, {
+      providerId: this.id,
+      allowCustomInstallDir: true,
+      expectedSha256: this.options.expectedSha256 || null,
+      computeHash: false,
+    });
   }
 
   async validate(candidatePath = null) {
