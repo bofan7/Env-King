@@ -123,7 +123,7 @@
       btnClearCache.addEventListener('click', async () => {
         try {
           const stats = await window.ops.clearProfileSiteData(profile.id, 'cache');
-          toast(tx(`已清理缓存，当前占用 ${formatBytes(stats.totalBytes)}`));
+          toast(stats.success ? tx(`已清理缓存，当前占用 ${formatBytes(stats.totalBytes)}`) : tx(stats.note || '缓存清理未完全成功'));
           trDisk.textContent = formatBytes(stats.totalBytes);
         } catch (err) {
           toast(err.message);
@@ -133,11 +133,17 @@
       btnResetAuth.type = 'button';
       btnResetAuth.addEventListener('click', async () => {
         try {
-          await window.ops.clearProfileSiteData(profile.id, 'cookies');
+          const resCookies = await window.ops.clearProfileSiteData(profile.id, 'cookies');
           const stats = await window.ops.clearProfileSiteData(profile.id, 'storage');
-          profile.loginStatus = 'logged_out';
-          sel.value = 'logged_out';
-          toast(tx(`已重置网站会话数据，当前占用 ${formatBytes(stats.totalBytes)}`));
+          if (resCookies?.success) {
+            profile.loginStatus = resCookies.userConfirmedLoginStatus || 'unknown';
+            sel.value = profile.loginStatus;
+          }
+          toast(
+            resCookies?.success && stats?.success
+              ? tx(`本地会话数据已清除（服务端登录状态未知），当前占用 ${formatBytes(stats.totalBytes)}`)
+              : tx(resCookies?.note || stats?.note || '部分清理失败，请先关闭相关占用进程'),
+          );
           if (typeof invalidateAndRefreshProfiles === 'function') invalidateAndRefreshProfiles();
         } catch (err) {
           toast(err.message);

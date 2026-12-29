@@ -4,13 +4,14 @@ const fs = require('fs');
 const fsp = require('fs/promises');
 const path = require('path');
 const http = require('http');
+const os = require('os');
 const crypto = require('crypto');
-const { spawn } = require('child_process');
 const { buildDiagnosticsHtml } = require('./browser-information');
 const { inspectProfileStorageIsolation } = require('./storage-isolation');
 const { inspectProfileNetworkPrivacy } = require('./network-diagnostics');
 const { stopVerifiedBrowserProcess } = require('../browser-providers/browser-provider');
 const { ensureKernelReadyForLaunch } = require('../automation/browser-kernel');
+const { acquireProfileLock, releaseProfileLock } = require('../automation/isolation');
 const { inspectProcessMetadataAsync } = require('../automation/protocol/cross-platform');
 
 const DIAG_STATES = Object.freeze({
@@ -22,38 +23,161 @@ const DIAG_STATES = Object.freeze({
   UNVERIFIED: '无法验证',
 });
 
-function classifyDiagnosticsFindings(probe, storageIsolation, networkDiag) {
+function buildEvidenceItem(fields) {
+  return {
+    category: fields.category,
+    key: fields.key,
+    label: fields.label,
+    value: fields.value,
+    status: fields.status,
+    detail: fields.detail || '',
+    evidence: {
+      target: fields.target || fields.key,
+      source: fields.source || 'envking-diagnostics',
+      sourceKind: fields.sourceKind || 'unverified',
+      capturedAt: fields.capturedAt || new Date().toISOString(),
+      executionEnvironment: fields.executionEnvironment || 'unknown',
+      browserVersion: fields.browserVersion || null,
+      headless: Boolean(fields.headless),
+      visibleWindow: Boolean(fields.visibleWindow),
+      usesExternalNetwork: Boolean(fields.usesExternalNetwork),
+      trustScope: fields.trustScope || 'limited',
+      limitations: fields.limitations || '',
+    },
+  };
+}
+
+function classifyDiagnosticsFindings(probe, storageIsolation, networkDiag, meta = {}) {
   const items = [];
-  const push = (category, key, label, value, status, detail = '') => {
-    items.push({ category, key, label, value, status, detail });
+  const execMode = meta.sourceKind || (probe ? (meta.headless ? 'headless-temp-browser' : 'live-browser-page') : 'profile-config');
+  const browserVersion = meta.browserVersion || null;
+  const headless = Boolean(meta.headless);
+  const visibleWindow = Boolean(meta.visibleWindow);
+  const capturedAt = probe?.capturedAt || meta.capturedAt || new Date().toISOString();
+
+  const browserCtx = {
+    source: 'local-127.0.0.1-web-api-probe',
+    sourceKind: execMode,
+    capturedAt,
+    executionEnvironment: headless ? 'Chromium Headless' : 'Chromium Visible Window',
+    browserVersion,
+    headless,
+    visibleWindow,
+    usesExternalNetwork: false,
+    trustScope: meta.usingTemporaryDir ? 'ephemeral-temp-dir' : 'isolated-profile-dir',
   };
 
   if (probe?.basic) {
-    push('浏览器信息', 'userAgent', 'User-Agent', probe.basic.userAgent || '-', DIAG_STATES.VISIBLE, '标准网页可读字段');
-    push('浏览器信息', 'language', '语言与时区', `${probe.basic.language || '-'} / ${probe.basic.timeZone || '-'}`, DIAG_STATES.VISIBLE);
-    push('浏览器信息', 'dnt_gpc', 'DNT / GPC 隐私信号', `DNT=${probe.basic.doNotTrack ?? 'unset'}, GPC=${probe.basic.globalPrivacyControl ?? 'unsupported'}`, probe.basic.globalPrivacyControl === null ? DIAG_STATES.UNSUPPORTED : DIAG_STATES.OK);
+    items.push(buildEvidenceItem({
+      ...browserCtx,
+      category: '浏览器信息',
+      key: 'userAgent',
+      label: 'User-Agent',
+      value: probe.basic.userAgent || '-',
+      status: DIAG_STATES.VISIBLE,
+      detail: `${browserCtx.sourceKind}`,
+      limitations: meta.usingTemporaryDir ? '来自临时诊断目录的浏览器实例，不含用户已有Cookie。' : '',
+    }));
+    items.push(buildEvidenceItem({
+      ...browserCtx,
+      category: '浏览器信息',
+      key: 'language',
+      label: '语言与时区',
+      value: `${probe.basic.language || '-'} / ${probe.basic.timeZone || '-'}`,
+      status: DIAG_STATES.VISIBLE,
+    }));
+    items.push(buildEvidenceItem({
+      ...browserCtx,
+      category: '浏览器信息',
+      key: 'dnt_gpc',
+      label: 'DNT / GPC 隐私信号',
+      value: `DNT=${probe.basic.doNotTrack ?? 'unset'}, GPC=${probe.basic.globalPrivacyControl ?? 'unsupported'}`,
+      status: probe.basic.globalPrivacyControl === null ? DIAG_STATES.UNSUPPORTED : DIAG_STATES.OK,
+    }));
   }
+
   if (probe?.display) {
-    push('显示设备', 'screen', '屏幕分辨率 / DPR', `${probe.display.screenWidth}x${probe.display.screenHeight} @ ${probe.display.devicePixelRatio}x`, DIAG_STATES.VISIBLE);
+    items.push(buildEvidenceItem({
+      ...browserCtx,
+      category: '显示设备',
+      key: 'screen',
+      label: '屏幕分辨率 / DPR',
+      value: `${probe.display.screenWidth}x${probe.display.screenHeight} @ ${probe.display.devicePixelRatio}x`,
+      status: DIAG_STATES.VISIBLE,
+      limitations: headless ? '无头模式下屏幕与窗口视口尺寸为默认合成尺寸，不代表可见桌面窗口实际分辨率。' : '',
+    }));
   }
+
   if (probe?.hardware) {
-    push('硬件公开信息', 'cpu_mem', 'CPU 核心 / 内存提示', `${probe.hardware.hardwareConcurrency ?? '-'} cores / ${probe.hardware.deviceMemoryGb ?? '-'} GB`, DIAG_STATES.VISIBLE);
+    items.push(buildEvidenceItem({
+      ...browserCtx,
+      category: '硬件公开信息',
+      key: 'cpu_mem',
+      label: 'CPU 核心 / 内存提示',
+      value: `${probe.hardware.hardwareConcurrency ?? '-'} cores / ${probe.hardware.deviceMemoryGb ?? '-'} GB`,
+      status: DIAG_STATES.VISIBLE,
+    }));
     const wgl = probe.hardware.webgl || {};
-    push('硬件公开信息', 'webgl', 'WebGL 渲染器', wgl.unmaskedRenderer || wgl.renderer || '不可用', wgl.supported ? DIAG_STATES.VISIBLE : DIAG_STATES.UNSUPPORTED);
-    push('硬件公开信息', 'webgpu', 'WebGPU 支持', probe.hardware.webgpuSupported ? '支持' : '不支持', probe.hardware.webgpuSupported ? DIAG_STATES.VISIBLE : DIAG_STATES.UNSUPPORTED);
+    items.push(buildEvidenceItem({
+      ...browserCtx,
+      category: '硬件公开信息',
+      key: 'webgl',
+      label: 'WebGL 渲染器',
+      value: wgl.unmaskedRenderer || wgl.renderer || '不可用',
+      status: wgl.supported ? DIAG_STATES.VISIBLE : DIAG_STATES.UNSUPPORTED,
+      limitations: headless ? '无头诊断启动参数包含 --disable-gpu，此处观测为软件渲染（SwiftShader），不同于日常可见硬件 GPU 窗口。' : '',
+    }));
+    items.push(buildEvidenceItem({
+      ...browserCtx,
+      category: '硬件公开信息',
+      key: 'webgpu',
+      label: 'WebGPU 支持',
+      value: probe.hardware.webgpuSupported ? '支持' : '不支持',
+      status: probe.hardware.webgpuSupported ? DIAG_STATES.VISIBLE : DIAG_STATES.UNSUPPORTED,
+      limitations: headless ? '无头禁 GPU 模式下 WebGPU 通常不可用。' : '',
+    }));
   }
+
   if (probe?.privacyApis) {
     const canvas = probe.privacyApis.canvas || {};
-    push('浏览器隐私特征', 'canvas', 'Canvas 像素读取', canvas.readable ? `可读 (${canvas.byteLength} chars)` : `受限 (${canvas.reason || 'blocked'})`, canvas.readable ? DIAG_STATES.VISIBLE : DIAG_STATES.BLOCKED);
+    items.push(buildEvidenceItem({
+      ...browserCtx,
+      category: '浏览器隐私特征',
+      key: 'canvas',
+      label: 'Canvas 像素读取',
+      value: canvas.readable ? `可读 (${canvas.byteLength} chars)` : `受限 (${canvas.reason || 'blocked'})`,
+      status: canvas.readable ? DIAG_STATES.VISIBLE : DIAG_STATES.BLOCKED,
+    }));
     const audio = probe.privacyApis.audio || {};
-    push('浏览器隐私特征', 'audio', 'AudioContext 可用性', audio.supported ? `可用 (${audio.sampleRate || '-'} Hz)` : '不可用', audio.supported ? DIAG_STATES.VISIBLE : DIAG_STATES.UNSUPPORTED);
+    items.push(buildEvidenceItem({
+      ...browserCtx,
+      category: '浏览器隐私特征',
+      key: 'audio',
+      label: 'AudioContext 可用性',
+      value: audio.supported ? `可用 (${audio.sampleRate || '-'} Hz)` : '不可用',
+      status: audio.supported ? DIAG_STATES.VISIBLE : DIAG_STATES.UNSUPPORTED,
+    }));
     const st = probe.privacyApis.storage || {};
-    push('网站存储支持', 'storage', 'Cookie / LocalStorage / IndexedDB', `Cookie=${st.cookieEnabled}, LS=${st.localStorage}, IDB=${st.indexedDB}`, st.cookieEnabled && st.localStorage ? DIAG_STATES.OK : DIAG_STATES.BLOCKED);
-
+    items.push(buildEvidenceItem({
+      ...browserCtx,
+      category: '网站存储支持',
+      key: 'storage',
+      label: 'Cookie / LocalStorage / IndexedDB',
+      value: `Cookie=${st.cookieEnabled}, LS=${st.localStorage}, IDB=${st.indexedDB}`,
+      status: st.cookieEnabled && st.localStorage ? DIAG_STATES.OK : DIAG_STATES.BLOCKED,
+    }));
     const perms = probe.privacyApis.permissions?.states || {};
     const permSummary = Object.entries(perms).map(([k, v]) => `${k}:${v}`).join(', ') || 'unsupported';
     const hasPromptOrDenied = Object.values(perms).every((v) => v === 'denied' || v === 'prompt' || v === 'unsupported');
-    push('网站权限', 'permissions', '定位 / 通知 / 音视频权限', permSummary, hasPromptOrDenied ? DIAG_STATES.OK : DIAG_STATES.RISK);
+    items.push(buildEvidenceItem({
+      ...browserCtx,
+      category: '网站权限',
+      key: 'permissions',
+      label: '定位 / 通知 / 音视频权限',
+      value: permSummary,
+      status: hasPromptOrDenied ? DIAG_STATES.OK : DIAG_STATES.RISK,
+      limitations: meta.usingTemporaryDir ? '临时诊断目录的默认站点权限，不反映用户在日常工作区目录已手动授予的权限。' : '',
+    }));
 
     const rtc = probe.privacyApis.webrtc || {};
     let rtcState = DIAG_STATES.UNSUPPORTED;
@@ -66,31 +190,49 @@ function classifyDiagnosticsFindings(probe, storageIsolation, networkDiag) {
         rtcState = DIAG_STATES.VISIBLE;
       }
     }
-    push('网络隐私', 'webrtc', 'WebRTC ICE 本地探测', rtc.supported ? (rtc.candidateTypes?.join(', ') || '无候选露出') : '不支持', rtcState);
+    items.push(buildEvidenceItem({
+      ...browserCtx,
+      category: '网络隐私',
+      key: 'webrtc',
+      label: 'WebRTC ICE 本地探测',
+      value: rtc.supported ? (rtc.candidateTypes?.join(', ') || '无候选露出') : '不支持',
+      status: rtcState,
+      limitations: '仅本地 ICE 无 STUN 测试（iceServers: []），未探测公网 STUN 反射地址。',
+    }));
   }
 
   if (storageIsolation) {
     const dirOk = storageIsolation.isolatedDirectory;
     const lockOk = !storageIsolation.lockState?.alive || storageIsolation.lockState?.status === '正常';
-    push(
-      '目录隔离',
-      'isolation',
-      '环境目录与互斥锁隔离',
-      `目录唯一=${dirOk}, 锁状态=${storageIsolation.lockState?.status || '正常'}`,
-      dirOk && lockOk ? DIAG_STATES.OK : DIAG_STATES.RISK,
-      storageIsolation.isolationIssues?.join('; ') || '',
-    );
+    items.push(buildEvidenceItem({
+      category: '目录隔离',
+      key: 'isolation',
+      label: '环境目录与互斥锁隔离',
+      value: `目录唯一=${dirOk}, 锁状态=${storageIsolation.lockState?.status || '正常'}`,
+      status: dirOk && lockOk ? DIAG_STATES.OK : DIAG_STATES.RISK,
+      detail: storageIsolation.isolationIssues?.join('; ') || '',
+      source: 'filesystem-isolation-audit',
+      sourceKind: 'profile-config',
+      executionEnvironment: 'Node.js Main Process',
+      trustScope: 'local-filesystem',
+    }));
   }
 
   if (networkDiag) {
-    push(
-      '网络隐私',
-      'dns_external',
-      'DNS 与外部 IP 状态',
-      `本地DNS=${networkDiag.localDns?.status}, 公网IP=${networkDiag.externalIp?.ip || networkDiag.externalIp?.status}`,
-      networkDiag.externalIp?.tested ? DIAG_STATES.VISIBLE : DIAG_STATES.OK,
-      networkDiag.externalIp?.note || '',
-    );
+    items.push(buildEvidenceItem({
+      category: '网络隐私',
+      key: 'dns_external',
+      label: '宿主 DNS 与管理器外部 IP 检查',
+      value: `宿主DNS=${networkDiag.localDns?.status}, 管理器IP=${networkDiag.externalIp?.ip || networkDiag.externalIp?.status}`,
+      status: networkDiag.externalIp?.tested ? DIAG_STATES.VISIBLE : DIAG_STATES.OK,
+      detail: networkDiag.externalIp?.note || '',
+      source: networkDiag.externalIp?.source || 'manager-node-process',
+      sourceKind: 'manager-process',
+      executionEnvironment: 'Node.js Manager Process',
+      usesExternalNetwork: Boolean(networkDiag.externalIp?.tested),
+      trustScope: 'manager-process-only',
+      limitations: '管理器进程测得的 DNS/IP 仅反映宿主机或管理器自身，不能替代目标隔离浏览器工作区的真实代理出口。',
+    }));
   }
 
   return items;
@@ -150,25 +292,36 @@ class DiagnosticHistoryStore {
 }
 
 /**
- * Run a real verified browser diagnostic capture against a stopped profile's isolated directory.
+ * Run unified, locked diagnostic capture using BrowserProvider (not raw bypass spawn).
+ * - By default uses a clean temporary diagnostic dir (`useTemporaryDir: true`) so user profile directory is NEVER mutated!
+ * - If `useTemporaryDir: false`, acquires the profile's exclusive filesystem lock and requires no running/starting/stopping/deleting state.
+ * - Never swallows process termination failures (`cleanupError` surfaced cleanly).
  */
 async function runRealProfileDiagnosticCapture(options = {}) {
   const {
     profile,
     profileRoot,
     browser,
+    provider = null,
     allowExternalIpCheck = false,
     ipEndpoint = null,
     headless = true,
+    useTemporaryDir = true,
     timeoutMs = 20000,
     allProfiles = [],
     profileDataRoot = null,
     running = false,
+    starting = false,
+    stopping = false,
+    deleting = false,
   } = options;
 
   if (!profile?.id) throw new Error('Profile ID is required for diagnostics');
   if (!browser?.path) throw new Error('Verified browser binary is required for diagnostics');
   if (!profileRoot) throw new Error('Isolated profileRoot is required for diagnostics');
+  if (starting || stopping || deleting) {
+    throw Object.assign(new Error(`工作区 ${profile.id} 正在切换状态（启动/停止/删除中），无法执行诊断`), { code: 'PROFILE_BUSY' });
+  }
 
   const storageIsolation = await inspectProfileStorageIsolation({
     profileId: profile.id,
@@ -182,17 +335,24 @@ async function runRealProfileDiagnosticCapture(options = {}) {
     ipEndpoint,
   });
 
-  if (running) {
-    const items = classifyDiagnosticsFindings(null, storageIsolation, networkDiag);
+  if (running && !useTemporaryDir) {
+    const items = classifyDiagnosticsFindings(null, storageIsolation, networkDiag, {
+      sourceKind: 'profile-config',
+      browserVersion: browser.version,
+      headless: false,
+      visibleWindow: false,
+      usingTemporaryDir: false,
+    });
     return {
       id: `diag-${Date.now().toString(36)}`,
       profileId: profile.id,
       profileName: profile.name || profile.id,
       capturedAt: new Date().toISOString(),
       mode: 'storage-and-network-only',
+      sourceKind: 'profile-config',
       browserVersion: browser.version || null,
       browserProvider: browser.providerId || browser.source || 'chrome-stable',
-      note: '当前环境正在运行中；为遵守 Chromium 单目录互斥锁，未重复启动进程。请关闭窗口后点击「执行完整真实检测」以采集完整 Web API 指纹。',
+      note: '工作区运行中且未启用临时诊断目录；已仅检测存储与配置状态，未触碰运行中浏览器目录。',
       probe: null,
       storageIsolation,
       networkDiag,
@@ -203,6 +363,17 @@ async function runRealProfileDiagnosticCapture(options = {}) {
   await ensureKernelReadyForLaunch(browser);
 
   const runId = crypto.randomBytes(6).toString('hex');
+  const tempDiagParent = useTemporaryDir
+    ? await fsp.mkdtemp(path.join(os.tmpdir(), 'envking-diag-'))
+    : null;
+  const effectiveUserDataDir = tempDiagParent
+    ? path.join(tempDiagParent, profile.id)
+    : profileRoot;
+  if (tempDiagParent) {
+    await fsp.mkdir(effectiveUserDataDir, { recursive: true });
+  }
+
+  let profileLock = null;
   let capturedProbe = null;
   let resolveProbe = null;
   const probePromise = new Promise((resolve) => {
@@ -235,60 +406,135 @@ async function runRealProfileDiagnosticCapture(options = {}) {
     res.end();
   });
 
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const port = server.address().port;
-  const targetUrl = `http://127.0.0.1:${port}/diag`;
-  const args = [
-    `--user-data-dir=${profileRoot}`,
-    '--no-first-run',
-    '--no-default-browser-check',
-    '--disable-background-networking',
-    '--disable-sync',
-    ...(headless ? ['--headless=new', '--disable-gpu'] : []),
-    targetUrl,
-  ];
-  if (profile.language) args.push(`--lang=${String(profile.language).split(',')[0].trim()}`);
-
-  const child = spawn(browser.path, args, {
-    detached: process.platform !== 'win32',
-    windowsHide: Boolean(headless),
-    stdio: ['ignore', 'ignore', 'ignore'],
-  });
+  let launchedChild = null;
   let creationTimeMs = null;
-  const metaPromise = inspectProcessMetadataAsync(child.pid)
-    .then((m) => {
-      if (m?.ok && m.creationTimeMs) creationTimeMs = m.creationTimeMs;
-      return m;
-    })
-    .catch(() => null);
+  let cleanupError = null;
+  let serverClosed = false;
 
   try {
+    if (!useTemporaryDir) {
+      await fsp.mkdir(profileRoot, { recursive: true });
+      profileLock = await acquireProfileLock(profileRoot, {
+        profileId: profile.id,
+        browser: browser.path,
+        diagnosticRunId: runId,
+      });
+    }
+
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    const targetUrl = `http://127.0.0.1:${port}/diag`;
+    const args = [
+      `--user-data-dir=${effectiveUserDataDir}`,
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--disable-background-networking',
+      '--disable-sync',
+      ...(headless ? ['--headless=new', '--disable-gpu'] : []),
+      targetUrl,
+    ];
+    if (profile.language) args.push(`--lang=${String(profile.language).split(',')[0].trim()}`);
+
+    if (provider && typeof provider.launch === 'function') {
+      const launched = await provider.launch({
+        executablePath: browser.path,
+        args,
+        windowsHide: Boolean(headless),
+        stdio: ['ignore', 'ignore', 'ignore'],
+      });
+      launchedChild = launched.child;
+    } else {
+      const { createProvider } = require('../browser-providers');
+      const prov = createProvider(browser.providerId || browser.source || 'chrome-stable', { executablePath: browser.path });
+      const launched = await prov.launch({
+        executablePath: browser.path,
+        args,
+        windowsHide: Boolean(headless),
+        stdio: ['ignore', 'ignore', 'ignore'],
+      });
+      launchedChild = launched.child;
+    }
+
+    const metaPromise = launchedChild?.pid
+      ? inspectProcessMetadataAsync(launchedChild.pid)
+        .then((m) => {
+          if (m?.ok && m.creationTimeMs) creationTimeMs = m.creationTimeMs;
+          return m;
+        })
+        .catch(() => null)
+      : Promise.resolve(null);
+
     await Promise.race([
       probePromise,
       new Promise((resolve) => setTimeout(resolve, timeoutMs)),
     ]);
-  } finally {
     await metaPromise;
-    await stopVerifiedBrowserProcess({
-      child,
-      pid: child.pid,
-      root: profileRoot,
-      executablePath: browser.path,
-      profileId: profile.id,
-      creationTimeMs,
-    }).catch(() => {});
-    await new Promise((resolve) => server.close(resolve));
+  } finally {
+    if (launchedChild?.pid) {
+      const stopCtx = {
+        child: launchedChild,
+        pid: launchedChild.pid,
+        root: effectiveUserDataDir,
+        executablePath: browser.path,
+        profileId: profile.id,
+        creationTimeMs,
+      };
+      try {
+        const stopRes = provider && typeof provider.stop === 'function'
+          ? await provider.stop(stopCtx)
+          : await stopVerifiedBrowserProcess(stopCtx);
+        if (stopRes && stopRes.stopped === false) {
+          cleanupError = new Error(`诊断浏览器子进程未能确认退出 (pid=${launchedChild.pid})`);
+          cleanupError.code = 'DIAGNOSTIC_CLEANUP_FAILED';
+        }
+      } catch (err) {
+        cleanupError = err;
+      }
+    }
+    if (!serverClosed && server.listening) {
+      serverClosed = true;
+      await new Promise((resolve) => server.close(resolve)).catch(() => {});
+    }
+    if (profileLock && !useTemporaryDir) {
+      await releaseProfileLock(profileRoot, profileLock).catch((err) => {
+        if (!cleanupError) cleanupError = err;
+      });
+    }
+    if (tempDiagParent) {
+      await fsp.rm(tempDiagParent, { recursive: true, force: true }).catch(() => {});
+    }
   }
 
-  const items = classifyDiagnosticsFindings(capturedProbe, storageIsolation, networkDiag);
+  if (cleanupError) {
+    throw cleanupError;
+  }
+
+  const sourceKind = capturedProbe
+    ? (headless ? (useTemporaryDir ? 'headless-temp-browser' : 'headless-profile-browser') : 'live-browser-page')
+    : 'unverified';
+
+  const items = classifyDiagnosticsFindings(capturedProbe, storageIsolation, networkDiag, {
+    sourceKind,
+    browserVersion: browser.version,
+    headless,
+    visibleWindow: !headless,
+    usingTemporaryDir: Boolean(useTemporaryDir),
+  });
+
   return {
     id: `diag-${runId}`,
     profileId: profile.id,
     profileName: profile.name || profile.id,
     capturedAt: new Date().toISOString(),
     mode: capturedProbe ? 'real-browser-verified' : 'capture-timeout',
+    sourceKind,
+    usingTemporaryDir: Boolean(useTemporaryDir),
+    headless: Boolean(headless),
     browserVersion: browser.version || null,
     browserProvider: browser.providerId || browser.source || 'chrome-stable',
+    note: useTemporaryDir
+      ? '本次检测在独立临时目录中以无头模式完成，未写入或修改工作区真实数据目录；GPU/屏幕结果不同于桌面可见窗口。'
+      : '本次检测直接在工作区隔离目录上加锁执行，会产生常规浏览器目录状态记录。',
     probe: capturedProbe,
     storageIsolation,
     networkDiag,

@@ -326,11 +326,16 @@ class ProxyStore {
       await handle.close();
       handle = null;
       await fsp.rename(temporary, targetPath);
-      try {
-        const directoryHandle = await fsp.open(directory, 'r');
-        await directoryHandle.sync();
-        await directoryHandle.close();
-      } catch (_) {}
+      if (process.platform !== 'win32') {
+        let directoryHandle = null;
+        try {
+          directoryHandle = await fsp.open(directory, 'r');
+          await directoryHandle.sync();
+        } catch (_) {
+        } finally {
+          if (directoryHandle) await directoryHandle.close().catch(() => {});
+        }
+      }
     } finally {
       if (handle) await handle.close().catch(() => {});
       await fsp.rm(temporary, { force: true }).catch(() => {});

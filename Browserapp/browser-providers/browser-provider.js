@@ -125,6 +125,10 @@ async function stopVerifiedBrowserProcess(context = {}) {
       force: true,
       ...identityOptions,
     }).catch(() => false);
+    const killDeadline = Date.now() + 1500;
+    while (isPidAlive(targetPid) && Date.now() < killDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 60));
+    }
   }
 
   return {

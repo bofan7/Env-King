@@ -182,9 +182,11 @@ async function run() {
     const statsBefore = await engine.getProfileStorageStats('p3-acc-a');
     assert.strictEqual(statsBefore.exists, true);
     assert.ok(statsBefore.totalBytes > 0, 'Profile directory should have non-zero bytes after Chrome launch');
-    await engine.clearProfileSiteData('p3-acc-a', 'cookies');
+    const clearRes = await engine.clearProfileSiteData('p3-acc-a', 'cookies');
     const afterClear = engine.getProfile('p3-acc-a');
-    assert.strictEqual(afterClear.loginStatus, 'logged_out', 'Clearing cookies resets loginStatus cleanly');
+    assert.strictEqual(clearRes.localDataStatus, 'cleared');
+    assert.strictEqual(clearRes.serverSessionVerification, 'unknown');
+    assert.strictEqual(afterClear.loginStatus, 'unknown', 'Clearing local cookies resets loginStatus to unknown (server session unverified)');
 
     if (!prevHeadless) delete process.env.OPENBROWSER_HEADLESS;
 

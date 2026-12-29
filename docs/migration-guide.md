@@ -1,27 +1,36 @@
 # Env King 旧版 OpenBrowser 数据迁移与回滚指南
 
-本文档说明如何从上游/旧版 `OpenBrowser`（如 `%APPDATA%\openbrowser`）安全迁移至 **Env King**，以及如何完整回滚。
+本文档说明如何从上游/旧版 `OpenBrowser`（如 `%APPDATA%\openbrowser`）安全迁移至 **Env King**，以及 Phase 6 增强后的分阶段可恢复迁移与回滚机制。
 
-## 1. 安全原则
+---
 
-1. **绝不修改或删除旧版目录**：扫描与读取均为只读操作；绝不自动删除 `%APPDATA%\openbrowser`、旧版内核目录或浏览器个人数据。
-2. **清除受禁定制内核路径**：若旧配置中包含 Wayfern、`openbrowser-148` 或第三方定制可执行文件路径，迁移时自动清除并重设为受验证的 `chrome-stable` 与 `standard` 安全模式。
-3. **禁止跨版本目录降级**：对比源配置目录版本（`Last Version` / `Default/Preferences`）与目标标准浏览器主版本；当 `sourceMajor > targetBrowserMajor` 时，拒绝复制底层浏览器数据目录，仅迁移环境元数据与非敏感网络配置，避免配置文件损坏或被降级。
-4. **不破解浏览器凭据保护**：绝不尝试解密或绕过 Windows DPAPI / Chrome App-Bound Encryption（`Cookies`、`Login Data`）。迁移后的环境将 `loginStatus` 标记为 `unknown`，要求用户在真实浏览器中重新确认登录或重新授权。
-5. **一键原子回滚**：每次迁移均生成清单 `{userData}/migrations/{migrationId}.json`，回滚时仅删除本次新写入的环境记录与新复制的隔离目录，完全不影响旧版原始数据与 Env King 中已有的其他环境。
+## 一、核心安全原则
 
-## 2. 界面操作步骤
+1. **绝不修改或删除旧版原始目录**：扫描与读取全程只读；绝不删除旧版 `%APPDATA%\openbrowser`、旧版内核目录或浏览器用户数据。
+2. **剔除受禁第三方内核路径**：自动清除旧配置中的 Wayfern、`openbrowser-148` 或未校验可执行文件路径，重设为 `chrome-stable` + `standard` 安全模式，并写入迁移警告。
+3. **禁止跨版本目录降级**：检查 `Last Version` / `Default/Preferences` 记录的源浏览器主版本；当 `sourceMajor > targetBrowserMajor` 时拒绝复制底层目录，仅迁移安全元数据。
+4. **字段白名单复制（禁止整份 `Preferences` 与凭据）**：
+   - **仅迁移**：工作区名称、分组、标签、备注、普通 `http`/`https` 启动网址（剔除疑似含 `access_token=`/`code=`/`client_secret=` 敏感 URL）、过滤掉 `javascript:` 等非 HTTP(S) 协议的 `Default/Bookmarks`，以及 `Default/Preferences` 中的最小白名单字段（`profile.name`、`bookmark_bar.show_on_all_tabs`、`intl.accept_languages`）。
+   - **绝不迁移**：`Cookies`、`Login Data`、Chrome 扩展配置 (`extensions`)、网站权限 (`content_settings`)、`signin` 配置、私钥/令牌、旧版内核设置；迁移后环境 `loginStatus` 一律为 `unknown`。
+5. **分阶段事务清单与安全回滚**：
+   - 迁移清单在首次写入目标库或目标目录之前先以 `phase: 'prepared'` 持久化于 `{userData}/migrations/{migrationId}.json`（严格匹配 `^mig-[a-z0-9]{4,16}-[a-f0-9]{6,16}$`，禁止路径穿越）。
+   - 完整生命周期阶段：`prepared` → `copying` → `committing` → `completed` → `rolling_back` → `rolled_back`（出错/部分失败时置 `failed` / `partial`，**绝不在存在失败项时伪造 `rolledBack=true`**）。
+   - 回滚前不信任清单内保存的原始绝对路径，必须经 `validateDataRootIsolationSecure`、`assertProfileId` 与 `validateProfileRootSecure` 重新推导并校验非符号链接/junction，并核对工作区目录下的 `.envking-migration.json` 归属标记与新增用户文件情况。
+   - **可恢复暂存删除**：回滚默认将工作区目录转存至 `{userData}/migration-trash/{migrationId}/{profileId}`，保留迁移后用户新增文件的恢复能力，并验证原目标路径确实移除；若存在任何权限拒绝或文件占用失败则抛出 `ROLLBACK_PARTIAL_FAILURE`。
 
-1. 在 Env King 左侧栏进入 **设置 (`本地设置`)** → **旧版 OpenBrowser 数据安全迁移与回滚** 卡片。
-2. 点击 **扫描旧版目录**，查看检测到的旧版数据目录与环境数。
-3. 点击 **安全迁移（保留原目录）**：
-   - 将安全的环境元数据（名称、分组、标签、备注、启动页、非敏感代理模式、账号别名）写入 Env King SQLite 数据库。
-   - 若通过版本兼容检查，仅复制非凭据文件（`Default/Bookmarks`、`Default/Preferences`、`First Run`）。
-   - 查看提示的警告条目（如已清除的 Wayfern 路径或跳过的跨版本目录）。
-4. 如需撤销：在下方 **迁移历史列表** 点击对应记录的 **回滚** 按钮，即可清理本次迁入的环境与拷贝目录。
+---
 
-## 3. 程序接口与自测验证
+## 二、界面与接口说明
 
+- UI 入口：**本地设置** → **旧版 OpenBrowser 数据安全迁移与回滚**
 - 实现模块：[legacy-migration.js](file:///c:/Users/32770/Desktop/Env_king/Browserapp/automation/legacy-migration.js)
-- IPC 通道（[main.js](file:///c:/Users/32770/Desktop/Env_king/Browserapp/main.js)）：`migration:detect`、`migration:run`、`migration:list`、`migration:rollback`
-- 自动化验证：`P4-02`（位于 [phase345-selftest.js](file:///c:/Users/32770/Desktop/Env_king/Browserapp/automation/phase345-selftest.js)），已实测验证非破坏读取、Wayfern 路径剔除、跨大版本降级阻断（`165 -> 159`）与回滚保持原目录完好。
+- 导出接口与 IPC（[main.js](file:///c:/Users/32770/Desktop/Env_king/Browserapp/main.js)）：
+  - `migration:detect` (`detectLegacyOpenBrowserData`)
+  - `migration:run` (`migrateLegacyOpenBrowserData`)
+  - `migration:list` (`listLegacyMigrations`)
+  - `migration:preview-rollback` (`previewRollbackLegacyMigration`)
+  - `migration:rollback` (`rollbackLegacyMigration`)
+  - `migration:recover` (`recoverIncompleteMigrations` —— 中断迁移自恢复)
+- 自动化验证：
+  - `selftest:migration-safety`（[phase6-migration-safety-selftest.js](file:///c:/Users/32770/Desktop/Env_king/Browserapp/automation/phase6-migration-safety-selftest.js)）
+  - `selftest:migration-recovery`（[phase6-migration-recovery-selftest.js](file:///c:/Users/32770/Desktop/Env_king/Browserapp/automation/phase6-migration-recovery-selftest.js)）

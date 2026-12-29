@@ -6,6 +6,7 @@ const path = require('path');
 const { sanitizeUrlForLog } = require('../automation/log-sanitizer');
 
 const LOGIN_STATES = Object.freeze(['unknown', 'logged_in', 'logged_out', 'expired_suspected']);
+const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 
 function normalizeLoginStatus(value) {
   const s = String(value || '').trim().toLowerCase();
@@ -23,42 +24,65 @@ function accountIdentityKey(profile) {
 }
 
 /**
- * Find any already-running or starting profile bound to the same logical account key.
- * Strictly separates workspace runtime state (`running`) from user-confirmed `loginStatus`.
+ * Find any running, starting, stopping, or synchronously reserved workspace bound to the same logical account key.
+ * Enforces exclusivity if EITHER the target profile OR the active/reserved profile enables `preventDuplicateAccountLaunch`.
+ * Strictly local-only: never claims cross-device or server-side login coordination.
  */
-function findConflictingRunningAccount(runningMap, startingMap, profilesMap, targetProfile) {
+function findConflictingRunningAccount(runningMap, startingMap, profilesMap, targetProfile, extra = {}) {
   const key = accountIdentityKey(targetProfile);
   if (!key) return null;
   const targetId = String(targetProfile?.id || '');
+  const targetWantsGuard = targetProfile?.preventDuplicateAccountLaunch !== false;
 
-  const activeIds = new Set([
-    ...(runningMap instanceof Map ? runningMap.keys() : []),
-    ...(startingMap instanceof Map ? startingMap.keys() : []),
-  ]);
+  const stoppingMap = extra.stoppingMap instanceof Map ? extra.stoppingMap : null;
+  const reservedMap = extra.reservedMap instanceof Map ? extra.reservedMap : null;
 
-  for (const activeId of activeIds) {
+  const activeEntries = [];
+  if (runningMap instanceof Map) {
+    for (const id of runningMap.keys()) activeEntries.push({ id, state: 'running', profile: runningMap.get(id)?.profile || null });
+  }
+  if (startingMap instanceof Map) {
+    for (const id of startingMap.keys()) activeEntries.push({ id, state: 'starting', profile: null });
+  }
+  if (stoppingMap) {
+    for (const id of stoppingMap.keys()) activeEntries.push({ id, state: 'stopping', profile: null });
+  }
+  if (reservedMap) {
+    for (const [rKey, info] of reservedMap.entries()) {
+      if (rKey === key && info?.profileId && info.profileId !== targetId) {
+        activeEntries.push({ id: info.profileId, state: 'reserved', profile: info.profile || null });
+      }
+    }
+  }
+
+  for (const entry of activeEntries) {
+    const activeId = String(entry.id || '');
     if (!activeId || activeId === targetId) continue;
-    const activeProfile = profilesMap instanceof Map ? profilesMap.get(activeId) : null;
+    const activeProfile = entry.profile || (profilesMap instanceof Map ? profilesMap.get(activeId) : null);
     if (!activeProfile) continue;
     const activeKey = accountIdentityKey(activeProfile);
-    if (activeKey && activeKey === key) {
-      return {
-        conflict: true,
-        accountKey: key,
-        conflictingProfileId: activeId,
-        conflictingProfileName: activeProfile.name || activeId,
-        conflictingAccountAlias: activeProfile.accountAlias || activeProfile.platform?.username || '',
-      };
-    }
+    if (!activeKey || activeKey !== key) continue;
+    const activeWantsGuard = activeProfile.preventDuplicateAccountLaunch !== false;
+    if (!targetWantsGuard && !activeWantsGuard) continue;
+    return {
+      conflict: true,
+      accountKey: key,
+      activeState: entry.state,
+      conflictingProfileId: activeId,
+      conflictingProfileName: activeProfile.name || activeId,
+      conflictingAccountAlias: activeProfile.accountAlias || activeProfile.platform?.username || '',
+    };
   }
   return null;
 }
 
 /**
- * Validate an OAuth authorization URL before opening inside a managed environment.
- * Allows strictly http: or https: URLs without embedded credentials (`username:password@`).
+ * Validate an OAuth authorization URL before transient launch inside a managed environment.
+ * - Default permits strictly `https:` for external hosts.
+ * - `http:` is permitted ONLY for explicit local loopback hosts (`127.0.0.1`, `localhost`, `::1`).
+ * - Rejects embedded credentials (`username:password@`) and lengths over 8192 bytes.
  */
-function validateOAuthUrl(rawUrl) {
+function validateOAuthUrl(rawUrl, options = {}) {
   const raw = String(rawUrl || '').trim();
   if (!raw) {
     throw new Error('授权链接不能为空');
@@ -72,8 +96,16 @@ function validateOAuthUrl(rawUrl) {
   } catch (_) {
     throw new Error('无效的授权链接格式');
   }
-  if (!['http:', 'https:'].includes(parsed.protocol)) {
-    throw new Error(`仅允许 HTTP/HTTPS 授权链接（收到 ${parsed.protocol}）`);
+  if (parsed.protocol === 'https:') {
+    // valid
+  } else if (parsed.protocol === 'http:') {
+    const host = String(parsed.hostname || '').toLowerCase();
+    const isLoopback = LOOPBACK_HOSTS.has(host);
+    if (!isLoopback && options.allowInsecureHttp !== true) {
+      throw new Error(`外部 OAuth 授权链接默认仅允许 HTTPS（本地测试仅限回环地址，收到 http://${host}）`);
+    }
+  } else {
+    throw new Error(`仅允许 HTTPS（或本地回环 HTTP）授权链接（收到 ${parsed.protocol}）`);
   }
   if (parsed.username || parsed.password) {
     throw new Error('授权链接不得包含嵌入的用户名或密码');
@@ -144,7 +176,16 @@ async function getProfileStorageStats(profileRoot) {
     safeStatSize(path.join(def, 'Service Worker')),
   ]);
   let cookiesBytes = 0;
-  for (const rel of [path.join('Network', 'Cookies'), 'Cookies']) {
+  for (const rel of [
+    path.join('Network', 'Cookies'),
+    path.join('Network', 'Cookies-wal'),
+    path.join('Network', 'Cookies-shm'),
+    path.join('Network', 'Cookies-journal'),
+    'Cookies',
+    'Cookies-wal',
+    'Cookies-shm',
+    'Cookies-journal',
+  ]) {
     try {
       const st = await fsp.stat(path.join(def, rel));
       cookiesBytes += st.size || 0;

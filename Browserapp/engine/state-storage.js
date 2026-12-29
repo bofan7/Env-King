@@ -26,11 +26,16 @@ async function writeRawAtomically(filePath, value, mode = 0o600) {
       await handle.close();
       handle = null;
       await fsp.rename(temporary, filePath);
-      try {
-        const directoryHandle = await fsp.open(directory, "r");
-        await directoryHandle.sync();
-        await directoryHandle.close();
-      } catch (_) {}
+      if (process.platform !== "win32") {
+        let directoryHandle = null;
+        try {
+          directoryHandle = await fsp.open(directory, "r");
+          await directoryHandle.sync();
+        } catch (_) {
+        } finally {
+          if (directoryHandle) await directoryHandle.close().catch(() => {});
+        }
+      }
       return;
     } catch (error) {
       lastError = error;

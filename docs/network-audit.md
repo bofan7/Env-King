@@ -1,6 +1,6 @@
 # Env King 网络行为与外连隐私审计报告 (`docs/network-audit.md`)
 
-> 审计基准：`env-king-dev`（Phase 2 P0）  
+> 审计基准：`env-king-dev`（Phase 2 P0 → Phase 6 加固完成）  
 > 审计范围：`Browserapp/main.js`、`Browserapp/engine.js`、`Browserapp/proxy-forwarder.js`、`Browserapp/store-extension.js`、`Browserapp/automation/*.js`、`Browserapp/renderer.js`、`Browserapp/browser-providers/*.js`
 
 ---
@@ -27,7 +27,10 @@
 | 5 | `main.js:1436,1492` & `store-extension.js:150,175` | `https://clients2.google.com/service/update2/crx`<br>`https://chromewebstore.google.com/detail/...` | Chrome Web Store CRX 扩展包下载 | 用户在扩展中心手动输入扩展 ID/URL 点击安装 | 手动触发 | 保持仅在用户显式点击「从商店添加扩展」时触发 | 不主动触发；普通浏览无后台下载 | `store-extension.js`, `main.js` |
 | 6 | `automation/rpa-store.js` & `renderer.js` (`rpaTemplateSyncRemote`) | 用户手动填写的远程 RPA 模板仓库 URL | 模板 JSON | 仅用户手动配置远程 URL 并点击同步 | 默认无 URL，不触发 | 保持关闭，无默认第三方 RPA 服务器域名 | 默认关闭 | `rpa-store.js` |
 | 7 | `automation/proxy-providers.js` | 用户手动填写的动态代理提取 API URL / 刷新 URL | 提取代理节点响应 | 用户配置 `apiExtractUrl` / `refreshUrl` 并显式启用 | 默认空 | 保持仅在用户主动配置动态代理 URL 时触发 | 默认关闭 | `proxy-providers.js:30`, `engine.js:7462` |
-| 8 | 第三方遥测 / 统计上报 | 无 | 无 | 无 | 无 | 全仓库无 Google Analytics / Sentry / Mixpanel / 上游遥测埋点 | — | 全仓库 grep + Electron 代理监听验证 |
+| 8 | `browser-providers/browser-update-policy.js` (`checkProviderUpdateStatus`) | `https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json` | Chrome for Testing 官方里程碑版本号 | 仅用户在「内核管理」页显式点击 CFT 「更新策略」(`onlineCheck: true`) | Phase 3 新增 | 默认离线不请求，仅按需读取官方版本清单；不自动下载二进制 | 默认不请求 | `browser-update-policy.js`, `phase345-selftest` P3-02 |
+| 9 | `diagnostics/network-diagnostics.js` (`inspectProfileNetworkPrivacy`) | 用户显式勾选并指定的 HTTPS 端点（如 `https://api.ipify.org?format=json`） | 管理器进程宿主公网 IP | 默认关闭；仅用户在「隐私检测」勾选外部 IP 服务并点击检测后触发 | Phase 4–6 | 强制 HTTPS（测试回环除外）、5s 超时、16KB 响应体上限；严格标注 `sourceKind: 'manager-process'` 与 `representsBrowserWorkspace: false` | 默认关闭；不代表代理浏览器真实出口 | `network-diagnostics.js`, `phase6-diagnostic-accuracy-selftest` |
+| 10 | `styles.css` 字体引用 | `https://fonts.googleapis.com/...`（历史残留 `@import`） | 静态渲染样式表请求 | 主窗口每次加载 CSS 时 | Phase 5 前存在 | **已彻底移除**：改用本地 `assets/fonts/pixelify-sans.css`，配合 `index.html` 严格 CSP (`default-src 'self'`) | 已永久移除 | `styles.css`, `phase345-selftest` P5-01 |
+| 11 | 第三方遥测 / 统计上报 | 无 | 无 | 无 | 无 | 全仓库无 Google Analytics / Sentry / Mixpanel / 上游遥测埋点 | — | 全仓库 grep + Electron 代理监听验证 |
 
 ---
 

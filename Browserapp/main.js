@@ -35,12 +35,14 @@ const { validateDataRootIsolationSecure, ensureDataRootIsolationSecure, assertPr
 const { killProcessTree } = require('./automation/protocol/cross-platform');
 const { createCrashHandler, buildHelperProcessGoneReport } = require('./automation/crash-report');
 const { writeBrowserStartupDiagnostic } = require('./engine/diagnostics');
-const { DiagnosticHistoryStore, runRealProfileDiagnosticCapture } = require('./diagnostics/permission-audit');
+const { DiagnosticHistoryStore } = require('./diagnostics/permission-audit');
 const {
   detectLegacyOpenBrowserData,
   migrateLegacyOpenBrowserData,
+  previewRollbackLegacyMigration,
   listLegacyMigrations,
   rollbackLegacyMigration,
+  recoverIncompleteMigrations,
 } = require('./automation/legacy-migration');
 
 const appDataRoot = app.getPath('appData');
@@ -2029,17 +2031,8 @@ app.whenReady().then(async () => {
   const diagHistoryStore = new DiagnosticHistoryStore(userDataRoot);
   registerTrustedIpc('diagnostics:run', async (_event, payload = {}) => {
     const id = assertProfileId(payload.profileId);
-    const profile = engine.getProfile(id) || engine.profiles.get(id);
-    if (!profile) throw new Error(`未找到环境 ${id}`);
-    const browser = engine.chooseBrowser(profile);
-    const allProfiles = [...engine.profiles.values()];
-    const report = await runRealProfileDiagnosticCapture({
-      profile,
-      profileRoot: engine.profileRoot(id),
-      profileDataRoot: engine.getProfileDataRoot(),
-      allProfiles,
-      browser,
-      running: engine.running.has(id),
+    const report = await engine.runProfileDiagnostics(id, {
+      useTemporaryDir: payload.useTemporaryDir !== false,
       allowExternalIpCheck: Boolean(payload.allowExternalIpCheck),
       ipEndpoint: payload.ipEndpoint || null,
       headless: payload.headless !== false,
@@ -2073,7 +2066,9 @@ app.whenReady().then(async () => {
     });
   });
   registerTrustedIpc('migration:list', () => listLegacyMigrations(userDataRoot));
+  registerTrustedIpc('migration:preview-rollback', (_event, migrationId) => previewRollbackLegacyMigration(String(migrationId || ''), { targetEngine: engine, userDataDir: userDataRoot }));
   registerTrustedIpc('migration:rollback', (_event, migrationId) => rollbackLegacyMigration(String(migrationId || ''), { targetEngine: engine, userDataDir: userDataRoot }));
+  registerTrustedIpc('migration:recover', () => recoverIncompleteMigrations({ targetEngine: engine, userDataDir: userDataRoot }));
   registerTrustedIpc('profiles:status', () => engine.status());
   registerTrustedIpc('profiles:query', (_event, options) => engine.queryProfilesPage(options));
   registerTrustedIpc('profiles:get', (_event, id) => engine.getProfile(id));

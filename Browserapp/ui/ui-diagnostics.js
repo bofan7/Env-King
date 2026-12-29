@@ -161,7 +161,9 @@
         : (item.status === '存在隐私风险' ? 'badge-pill is-danger' : 'badge-pill is-stopped');
       const stCell = document.createElement('td');
       stCell.append(element('span', badgeCls, item.status || '无法验证'));
-      const det = element('td', 'mono-muted', item.detail || '');
+      const srcTag = item.evidence?.sourceKind ? `[${item.evidence.sourceKind}] ` : '';
+      const limitNote = item.evidence?.limitations ? ` (${item.evidence.limitations})` : '';
+      const det = element('td', 'mono-muted', `${srcTag}${item.detail || ''}${limitNote}`.trim());
       tr.append(cat, lbl, val, stCell, det);
       tbody.append(tr);
     }
@@ -273,8 +275,12 @@
             btnRb.type = 'button';
             btnRb.addEventListener('click', async () => {
               try {
-                await window.ops.migrationRollback(m.migrationId);
-                toast(tx(`已回滚迁移 ${m.migrationId}`));
+                const preview = await window.ops.migrationPreviewRollback?.(m.migrationId);
+                if (preview?.warnings?.length) {
+                  toast(preview.warnings.join(' · '));
+                }
+                const res = await window.ops.migrationRollback(m.migrationId);
+                toast(tx(`已回滚迁移 ${m.migrationId}（目录已移至可恢复暂存区）`));
                 await refreshMigrationStatus();
                 app.invalidateAndRefreshProfiles?.();
               } catch (err) {

@@ -11,10 +11,12 @@ const { mergeFlags, appendFlagValue, LIST_VALUE_FLAGS } = require('./automation/
 const { DEFAULT_PROBE_ATTEMPT_TIMEOUT_MS, DEFAULT_PROBE_TOTAL_TIMEOUT_MS } = require('./engine/proxy-probe-runner');
 const {
   normalizeLoginStatus,
+  accountIdentityKey,
   findConflictingRunningAccount,
   validateOAuthUrl,
   getProfileStorageStats,
 } = require('./engine/account-manager');
+const { runRealProfileDiagnosticCapture } = require('./diagnostics/permission-audit');
 const { addChromeStoreExtension } = require('./store-extension');
 const { reconcileOnConnection, portConnection } = require('./extension-pipe');
 let proxyForwarderModule = {};
@@ -1013,6 +1015,8 @@ class BrowserEngine {
     // can acquire the same profile.
     this.starting = new Map();
     this.stopping = new Map();
+    this.diagnosing = new Set();
+    this._activeAccountReservations = new Map();
     this.lifecycleGenerations = new Map();
     this.lifecycleStopRequests = new Map();
     this.stopAllPromise = null;
@@ -2251,6 +2255,20 @@ class BrowserEngine {
         }
         const result = this._processProfileIncoming(value);
         merged = result.merged;
+        if (this.running.has(merged.id) || this.starting.has(merged.id)) {
+          const liveConflict = findConflictingRunningAccount(this.running, this.starting, this.profiles, merged, {
+            stoppingMap: this.stopping,
+            reservedMap: this._activeAccountReservations,
+          });
+          if (liveConflict) {
+            const err = new Error(
+              `账号「${liveConflict.conflictingAccountAlias || liveConflict.accountKey}」已在其他运行中环境「${liveConflict.conflictingProfileName}」(${liveConflict.conflictingProfileId}) 使用，拒绝在运行期间绑定重复账号。`,
+            );
+            err.code = 'ACCOUNT_CONFLICT_RUNNING';
+            err.conflict = liveConflict;
+            throw err;
+          }
+        }
         if (this.usingSqlite && this.sqliteStore) {
           const assignments = result.assignmentsChanged
             ? [[merged.id, this.assignments.get(merged.id) || []]]
@@ -2853,47 +2871,6 @@ class BrowserEngine {
   }
 
   /**
-   * Selective cleanup for a stopped profile: scope = 'cache' | 'cookies' | 'storage' | 'all'
-   */
-  async clearProfileSiteData(profileId, scope = 'cache') {
-    const id = assertProfileId(profileId);
-    const mode = String(scope || 'cache').trim().toLowerCase();
-    if (!['cache', 'cookies', 'storage', 'all'].includes(mode)) {
-      throw new Error(`Unsupported cleanup scope: ${scope}`);
-    }
-    if (this.running.has(id) || this.starting.has(id) || this.stopping.has(id)) {
-      throw new Error('请先关闭窗口再执行数据清理');
-    }
-    const root = this.profileRoot(id);
-    const base = path.join(root, 'Default');
-    if (mode === 'cache' || mode === 'all') {
-      await this.clearProfileCache(root);
-    }
-    if (mode === 'cookies' || mode === 'all') {
-      for (const name of [path.join('Network', 'Cookies'), path.join('Network', 'Cookies-journal'), 'Cookies', 'Cookies-journal']) {
-        const target = await assertSafeProfileChild(root, path.join(base, name));
-        await fsp.rm(target, { recursive: true, force: true }).catch(() => {});
-      }
-      const profile = this.profiles.get(id);
-      if (profile) {
-        profile.cookies = '';
-        profile.loginStatus = 'logged_out';
-        profile.loginStatusUpdatedAt = new Date().toISOString();
-        profile.updatedAt = profile.loginStatusUpdatedAt;
-        this.profiles.set(id, profile);
-        await this.persist().catch(() => {});
-      }
-    }
-    if (mode === 'storage' || mode === 'all') {
-      for (const name of ['Local Storage', 'Session Storage', 'IndexedDB', 'Service Worker', 'Storage']) {
-        const target = await assertSafeProfileChild(root, path.join(base, name));
-        await fsp.rm(target, { recursive: true, force: true }).catch(() => {});
-      }
-    }
-    return this.getProfileStorageStats(id);
-  }
-
-  /**
    * Explicitly update user-confirmed login state metadata without touching browser credentials.
    * Never equates `running` status with `loginStatus`.
    */
@@ -2916,33 +2893,45 @@ class BrowserEngine {
   }
 
   /**
-   * Open an OAuth authorization URL strictly inside the selected isolated profile.
-   * Validates http/https, rejects embedded credentials, and never logs raw tokens/codes.
+   * Open an OAuth authorization URL strictly as a one-shot transient argument inside the selected isolated profile.
+   * NEVER writes the OAuth URL into persisted profile fields (startUrl / platform.startUrl / advanced.startUrls / SQLite / backups).
    */
   async openOAuthUrlInProfile(profileId, rawUrl, options = {}) {
     const id = assertProfileId(profileId);
     const profile = this.getProfile(id) || this.profiles.get(id);
     if (!profile) throw new Error(`Profile not found: ${id}`);
-    const validated = validateOAuthUrl(rawUrl);
+    const validated = validateOAuthUrl(rawUrl, options);
     this.emit({
       type: 'oauth-launch',
       id,
       redactedUrl: validated.redactedUrl,
       host: validated.host,
+      transient: true,
       at: new Date().toISOString(),
     });
+
+    if (this.starting.has(id)) {
+      await this.starting.get(id).catch(() => {});
+    }
     const item = this.running.get(id);
     if (!item) {
-      await this.start({ ...profile, startUrl: validated.url }, options);
-      return { success: true, id, launchedNewWindow: true, redactedUrl: validated.redactedUrl };
+      try {
+        await this.start(profile, { ...options, transientStartUrl: validated.url });
+      } catch (err) {
+        const safeMsg = sanitizeUrlForLog(String(err?.message || err));
+        const wrapped = new Error(safeMsg);
+        if (err?.code) wrapped.code = err.code;
+        throw wrapped;
+      }
+      return { success: true, id, launchedNewWindow: true, transient: true, persistedUrl: false, redactedUrl: validated.redactedUrl };
     }
     if (item.controlMode === 'advanced' && item.port) {
       try {
         await cdp.openUrl(item.port, validated.url);
-        return { success: true, id, launchedNewWindow: false, mode: 'cdp', redactedUrl: validated.redactedUrl };
+        return { success: true, id, launchedNewWindow: false, mode: 'cdp', transient: true, persistedUrl: false, redactedUrl: validated.redactedUrl };
       } catch (_) {}
     }
-    // Standard mode (or CDP unavailable): pass the URL to the exact same verified binary with same --user-data-dir.
+    // Standard mode (or CDP unavailable): pass the URL transiently to the exact same verified binary with same --user-data-dir.
     const browser = item.browser || this.chooseBrowser(profile);
     const activeProvider = this.kernelManager.getProvider(browser.providerId || browser.source || 'chrome-stable', {
       executablePath: browser.path,
@@ -2954,7 +2943,54 @@ class BrowserEngine {
       windowsHide: headless,
       stdio: ['ignore', 'ignore', 'ignore'],
     });
-    return { success: true, id, launchedNewWindow: false, mode: 'standard-args', redactedUrl: validated.redactedUrl };
+    return { success: true, id, launchedNewWindow: false, mode: 'standard-args', transient: true, persistedUrl: false, redactedUrl: validated.redactedUrl };
+  }
+
+  /**
+   * Unified lifecycle-locked diagnostics runner (P0-4).
+   * Prevents concurrent diagnostics, start/stop/delete races, and uses verified BrowserProvider + ProfileLock.
+   */
+  async runProfileDiagnostics(profileId, options = {}) {
+    const id = assertProfileId(profileId);
+    const profile = this.getProfile(id) || this.profiles.get(id);
+    if (!profile) throw new Error(`未找到环境 ${id}`);
+    if (this.diagnosing.has(id)) {
+      throw Object.assign(new Error(`工作区 ${id} 正在执行另一项隐私诊断，请等待完成`), { code: 'DIAGNOSTIC_IN_PROGRESS' });
+    }
+    if (this.starting.has(id) || this.stopping.has(id) || this._deletingProfileIds?.has(id)) {
+      throw Object.assign(new Error(`工作区 ${id} 正在启动、停止或删除中，无法同时执行诊断`), { code: 'PROFILE_BUSY' });
+    }
+    const useTemporaryDir = options.useTemporaryDir !== false;
+    if (!useTemporaryDir && this.running.has(id)) {
+      throw Object.assign(new Error(`工作区 ${id} 正在运行中；非临时目录诊断请先关闭浏览器窗口`), { code: 'PROFILE_RUNNING' });
+    }
+
+    this.diagnosing.add(id);
+    try {
+      const browser = this.chooseBrowser(profile);
+      const provider = this.kernelManager.getProvider(browser.providerId || browser.source || 'chrome-stable', {
+        executablePath: browser.path,
+      });
+      return await runRealProfileDiagnosticCapture({
+        profile,
+        profileRoot: this.profileRoot(id),
+        profileDataRoot: this.getProfileDataRoot(),
+        allProfiles: [...this.profiles.values()],
+        browser,
+        provider,
+        useTemporaryDir,
+        running: this.running.has(id),
+        starting: this.starting.has(id),
+        stopping: this.stopping.has(id),
+        deleting: Boolean(this._deletingProfileIds?.has(id)),
+        allowExternalIpCheck: Boolean(options.allowExternalIpCheck),
+        ipEndpoint: options.ipEndpoint || null,
+        headless: options.headless !== false,
+        timeoutMs: options.timeoutMs || 20000,
+      });
+    } finally {
+      this.diagnosing.delete(id);
+    }
   }
 
   async enforceDataRetention(root, profile) {
@@ -5204,43 +5240,66 @@ class BrowserEngine {
       raw,
     );
     const id = candidate.id;
-    if (candidate.preventDuplicateAccountLaunch !== false && !options?.ignoreAccountConflict) {
-      const conflict = findConflictingRunningAccount(this.running, this.starting, this.profiles, candidate);
-      if (conflict) {
-        const err = new Error(
-          `账号「${conflict.conflictingAccountAlias || conflict.accountKey}」已在环境「${conflict.conflictingProfileName}」(${conflict.conflictingProfileId}) 中运行，已阻止重复打开。`,
-        );
-        err.code = 'ACCOUNT_CONFLICT_RUNNING';
-        err.conflict = conflict;
-        throw err;
+    if (this.diagnosing?.has(id)) {
+      const diagErr = new Error(`工作区 ${id} 正在执行隐私诊断，请等待诊断结束后再启动浏览器。`);
+      diagErr.code = 'DIAGNOSTIC_IN_PROGRESS';
+      throw diagErr;
+    }
+    const accountKey = !options?.ignoreAccountConflict ? accountIdentityKey(candidate) : '';
+    const conflict = findConflictingRunningAccount(this.running, this.starting, this.profiles, candidate, {
+      stoppingMap: this.stopping,
+      reservedMap: this._activeAccountReservations,
+    });
+    if (conflict) {
+      const err = new Error(
+        `账号「${conflict.conflictingAccountAlias || conflict.accountKey}」已在环境「${conflict.conflictingProfileName}」(${conflict.conflictingProfileId}) 中（${conflict.activeState}），已阻止重复启动。`,
+      );
+      err.code = 'ACCOUNT_CONFLICT_RUNNING';
+      err.conflict = conflict;
+      throw err;
+    }
+    // Synchronously reserve the logical account key BEFORE the first await so Promise.all / batch concurrent launches stay atomic.
+    let reservationToken = null;
+    if (accountKey) {
+      reservationToken = `${id}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      this._activeAccountReservations.set(accountKey, { profileId: id, token: reservationToken, profile: candidate });
+    }
+    const releaseAccountReservation = () => {
+      if (accountKey && reservationToken && this._activeAccountReservations.get(accountKey)?.token === reservationToken) {
+        this._activeAccountReservations.delete(accountKey);
       }
-    }
-    let waitedForDelete = false;
-    while (this._deletingProfileIds?.has(id)) {
-      waitedForDelete = true;
-      await (this._deleteProfilesQueue || Promise.resolve());
-    }
-    if (waitedForDelete) {
-      const stillExists = this.profiles.has(id) || this._hasProfileInStoreSync(id);
-      if (!stillExists) {
-        const delErr = new Error(`Profile ${id} was deleted`);
-        delErr.code = 'PROFILE_DELETED';
-        throw delErr;
+    };
+    let taskCreated = false;
+    try {
+      let waitedForDelete = false;
+      while (this._deletingProfileIds?.has(id)) {
+        waitedForDelete = true;
+        await (this._deleteProfilesQueue || Promise.resolve());
       }
-    }
-    const pendingStart = this.starting.get(id);
-    if (pendingStart) return pendingStart;
-    if (this.stopAllInProgress) {
-      const error = new Error('Browser engine is stopping all environments');
-      error.code = 'ENGINE_STOPPING';
-      throw error;
-    }
+      if (waitedForDelete) {
+        const stillExists = this.profiles.has(id) || this._hasProfileInStoreSync(id);
+        if (!stillExists) {
+          const delErr = new Error(`Profile ${id} was deleted`);
+          delErr.code = 'PROFILE_DELETED';
+          throw delErr;
+        }
+      }
+      const pendingStart = this.starting.get(id);
+      if (pendingStart) {
+        releaseAccountReservation();
+        return pendingStart;
+      }
+      if (this.stopAllInProgress) {
+        const error = new Error('Browser engine is stopping all environments');
+        error.code = 'ENGINE_STOPPING';
+        throw error;
+      }
 
-    const generation = this.nextLifecycleGeneration(id);
-    const task = (async () => {
-      const pendingStop = this.stopping.get(id);
-      if (pendingStop) await pendingStop.catch(() => {});
-      this.assertStartGenerationActive(id, generation);
+      const generation = this.nextLifecycleGeneration(id);
+      const task = (async () => {
+        const pendingStop = this.stopping.get(id);
+        if (pendingStop) await pendingStop.catch(() => {});
+        this.assertStartGenerationActive(id, generation);
 
       let afterStop = this.running.get(id);
       if (afterStop && (afterStop.cleanupFailed || afterStop.cleanedUp || afterStop.stopping)) {
@@ -5321,18 +5380,23 @@ class BrowserEngine {
       }
       if (afterStop) return this.publicRunning(id);
       this.assertStartGenerationActive(id, generation);
-      return this._start(candidate, generation);
+      return this._start(candidate, generation, options);
     })();
     task.lifecycleGeneration = generation;
     this.starting.set(id, task);
+    taskCreated = true;
     try {
       return await task;
     } finally {
+      releaseAccountReservation();
       if (this.starting.get(id) === task) this.starting.delete(id);
+    }
+    } finally {
+      if (!taskCreated) releaseAccountReservation();
     }
   }
 
-  async _start(raw, lifecycleGeneration = null) {
+  async _start(raw, lifecycleGeneration = null, startOptions = {}) {
     // let: language/timezone resolution reassigns profile via applyResolvedLocale
     // start() already applied redaction recovery exactly once. Repeating it here
     // would undo an explicit proxyAuthAction=clear before launch.
@@ -5535,7 +5599,8 @@ class BrowserEngine {
         extensions.length
       )
       : null;
-    startUrl = customStartUrls[0] || infoStartUrl || 'about:blank';
+    const transientUrl = startOptions?.transientStartUrl ? String(startOptions.transientStartUrl).trim() : null;
+    startUrl = transientUrl || customStartUrls[0] || infoStartUrl || 'about:blank';
     const proxyConfig = this.proxyConfig(profile.proxy);
     const fingerprint = null;
     if (needsProxyBridge(proxyConfig)) {
@@ -5609,7 +5674,13 @@ class BrowserEngine {
       if (existingBypass >= 0) args[existingBypass] = '--proxy-bypass-list=' + bypass;
       else args.push(`--proxy-bypass-list=${bypass}`);
     }
-    if (!restoreSession) {
+    if (transientUrl) {
+      if (controlMode === 'standard') {
+        args.push(transientUrl);
+      } else {
+        args.push('about:blank');
+      }
+    } else if (!restoreSession) {
       if (controlMode === 'standard') {
         const urlsToOpen = customStartUrls.length ? customStartUrls : (startUrl ? [startUrl] : ['about:blank']);
         for (const u of urlsToOpen) {
@@ -6032,6 +6103,119 @@ class BrowserEngine {
       if (this.stopping.get(safe) === task) this.stopping.delete(safe);
     }).catch(() => {});
     return task;
+  }
+
+  /**
+   * Selective, verified cleanup for a stopped profile: scope = 'cache' | 'cookies' | 'storage' | 'all'.
+   * Placed after _start() lifecycle to keep proxy concurrency pre-check ordering invariant intact.
+   */
+  async clearProfileSiteData(profileId, scope = 'cache') {
+    const id = assertProfileId(profileId);
+    const mode = String(scope || 'cache').trim().toLowerCase();
+    if (!['cache', 'cookies', 'storage', 'all'].includes(mode)) {
+      throw new Error(`Unsupported cleanup scope: ${scope}`);
+    }
+    if (this.running.has(id) || this.starting.has(id) || this.stopping.has(id) || this.diagnosing?.has(id) || this._deletingProfileIds?.has(id)) {
+      throw Object.assign(new Error('请先关闭窗口或等待当前操作完成后再执行数据清理'), { code: 'PROFILE_BUSY' });
+    }
+    const root = this.profileRoot(id);
+    const base = path.join(root, 'Default');
+    const releaseState = await this._acquireProfileStateLock();
+    let fileLock = null;
+    try {
+      if (this.running.has(id) || this.starting.has(id) || this.stopping.has(id) || this.diagnosing?.has(id)) {
+        throw Object.assign(new Error('工作区状态已变更，请停止环境后重试清理'), { code: 'PROFILE_BUSY' });
+      }
+      if (fs.existsSync(root)) {
+        fileLock = await acquireProfileLock(root, { profileId: id, browser: 'site-data-cleanup' });
+      }
+
+      const targets = [];
+      if (mode === 'cache' || mode === 'all') {
+        for (const rel of ['OpenBrowserCache', 'Cache', 'Code Cache', 'GPUCache', 'GrShaderCache', 'ShaderCache', path.join('Default', 'Cache'), path.join('Default', 'Code Cache'), path.join('Default', 'GPUCache')]) {
+          targets.push(await assertSafeProfileChild(root, path.join(root, rel)));
+        }
+      }
+      if (mode === 'cookies' || mode === 'all') {
+        for (const name of [
+          path.join('Network', 'Cookies'),
+          path.join('Network', 'Cookies-journal'),
+          path.join('Network', 'Cookies-wal'),
+          path.join('Network', 'Cookies-shm'),
+          'Cookies',
+          'Cookies-journal',
+          'Cookies-wal',
+          'Cookies-shm',
+        ]) {
+          targets.push(await assertSafeProfileChild(root, path.join(base, name)));
+        }
+      }
+      if (mode === 'storage' || mode === 'all') {
+        for (const name of ['Local Storage', 'Session Storage', 'IndexedDB', 'Service Worker', 'Storage']) {
+          targets.push(await assertSafeProfileChild(root, path.join(base, name)));
+        }
+      }
+
+      const removedTargets = [];
+      const missingTargets = [];
+      const failedTargets = [];
+      for (const target of targets) {
+        if (!fs.existsSync(target)) {
+          missingTargets.push(target);
+          continue;
+        }
+        try {
+          await fsp.rm(target, { recursive: true, force: true });
+          if (fs.existsSync(target)) {
+            failedTargets.push({ target, code: 'STILL_EXISTS', message: '目标路径在删除后仍然存在' });
+          } else {
+            removedTargets.push(target);
+          }
+        } catch (err) {
+          failedTargets.push({
+            target,
+            code: err?.code || 'RM_FAILED',
+            message: err?.message || String(err),
+          });
+        }
+      }
+
+      const localDataStatus = failedTargets.length === 0
+        ? 'cleared'
+        : (removedTargets.length > 0 ? 'partial' : 'failed');
+
+      const profile = this.profiles.get(id);
+      if (profile && (mode === 'cookies' || mode === 'all') && failedTargets.length === 0) {
+        profile.cookies = '';
+        profile.loginStatus = 'unknown';
+        profile.loginStatusNote = '本地 Cookie 数据已清除（第三方服务端会话状态未知）';
+        profile.loginStatusUpdatedAt = new Date().toISOString();
+        profile.updatedAt = profile.loginStatusUpdatedAt;
+        this.profiles.set(id, profile);
+        await this.persist();
+      }
+
+      const stats = await this.getProfileStorageStats(id);
+      return {
+        ...stats,
+        success: failedTargets.length === 0,
+        scope: mode,
+        localDataStatus,
+        userConfirmedLoginStatus: profile?.loginStatus || 'unknown',
+        serverSessionVerification: 'unknown',
+        removedCount: removedTargets.length,
+        missingCount: missingTargets.length,
+        failedTargets,
+        note: failedTargets.length
+          ? `部分数据清理失败 (${failedTargets.length} 项): ${failedTargets[0].message}`
+          : '本地数据已清除；服务端会话状态未知，需要人工验证。',
+      };
+    } finally {
+      if (fileLock && fs.existsSync(root)) {
+        await releaseProfileLock(root, fileLock).catch(() => {});
+      }
+      releaseState();
+    }
   }
 
   async stop(id) {
