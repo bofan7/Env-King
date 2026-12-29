@@ -12,6 +12,7 @@ const { execFile, execFileSync } = require('child_process');
 // "unknown" result and strands otherwise recoverable profile locks.
 const PROCESS_SCAN_TIMEOUT_MS = process.platform === 'win32' ? 8000 : 2000;
 const UNKNOWN_STARTUP_LOCK_RECOVERY_MS = 15000;
+const WIN_INSPECT_EXE = path.resolve(__dirname, '..', 'native', 'envking-win-inspect.exe');
 
 /**
  * Multi-open isolation helpers (profile data dirs, locks, audits).
@@ -91,17 +92,25 @@ function decodeProcessListOutput(value) {
 function scanProcessesUsingProfile(profileRoot) {
   try {
     if (process.platform === 'win32') {
-      const output = decodeProcessListOutput(execFileSync('powershell.exe', [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        '[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false); try { [Console]::Out.Write((Get-CimInstance Win32_Process -ErrorAction Stop | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress)) } catch { try { [Console]::Out.Write((Get-WmiObject Win32_Process -ErrorAction Stop | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress)) } catch { exit 1 } }',
-      ], {
-        encoding: null,
-        windowsHide: true,
-        stdio: ['ignore', 'pipe', 'ignore'],
-        timeout: PROCESS_SCAN_TIMEOUT_MS,
-      }));
+      const output = fs.existsSync(WIN_INSPECT_EXE)
+        ? execFileSync(WIN_INSPECT_EXE, ['--list-procs', 'chrome.exe', 'msedge.exe'], {
+            encoding: 'utf8',
+            windowsHide: true,
+            stdio: ['ignore', 'pipe', 'ignore'],
+            timeout: PROCESS_SCAN_TIMEOUT_MS,
+            maxBuffer: 16 * 1024 * 1024,
+          }).trim()
+        : decodeProcessListOutput(execFileSync('powershell.exe', [
+            '-NoProfile',
+            '-NonInteractive',
+            '-Command',
+            '[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false); try { [Console]::Out.Write((Get-CimInstance Win32_Process -ErrorAction Stop | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress)) } catch { try { [Console]::Out.Write((Get-WmiObject Win32_Process -ErrorAction Stop | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress)) } catch { exit 1 } }',
+          ], {
+            encoding: null,
+            windowsHide: true,
+            stdio: ['ignore', 'pipe', 'ignore'],
+            timeout: PROCESS_SCAN_TIMEOUT_MS,
+          }));
       if (!output) return { known: true, pids: [] };
       const parsed = JSON.parse(output);
       const records = Array.isArray(parsed) ? parsed : [parsed];
@@ -143,17 +152,24 @@ function execFileBuffered(command, args, options = {}) {
 async function scanProcessesUsingProfileAsync(profileRoot) {
   try {
     if (process.platform === 'win32') {
-      const output = decodeProcessListOutput(await execFileBuffered('powershell.exe', [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        '[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false); try { [Console]::Out.Write((Get-CimInstance Win32_Process -ErrorAction Stop | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress)) } catch { try { [Console]::Out.Write((Get-WmiObject Win32_Process -ErrorAction Stop | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress)) } catch { exit 1 } }',
-      ], {
-        encoding: 'buffer',
-        windowsHide: true,
-        timeout: PROCESS_SCAN_TIMEOUT_MS,
-        maxBuffer: 16 * 1024 * 1024,
-      }));
+      const output = fs.existsSync(WIN_INSPECT_EXE)
+        ? (await execFileBuffered(WIN_INSPECT_EXE, ['--list-procs', 'chrome.exe', 'msedge.exe'], {
+            encoding: 'utf8',
+            windowsHide: true,
+            timeout: PROCESS_SCAN_TIMEOUT_MS,
+            maxBuffer: 16 * 1024 * 1024,
+          })).trim()
+        : decodeProcessListOutput(await execFileBuffered('powershell.exe', [
+            '-NoProfile',
+            '-NonInteractive',
+            '-Command',
+            '[Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false); try { [Console]::Out.Write((Get-CimInstance Win32_Process -ErrorAction Stop | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress)) } catch { try { [Console]::Out.Write((Get-WmiObject Win32_Process -ErrorAction Stop | Select-Object ProcessId,CommandLine | ConvertTo-Json -Compress)) } catch { exit 1 } }',
+          ], {
+            encoding: 'buffer',
+            windowsHide: true,
+            timeout: PROCESS_SCAN_TIMEOUT_MS,
+            maxBuffer: 16 * 1024 * 1024,
+          }));
       if (!output) return { known: true, pids: [] };
       const parsed = JSON.parse(output);
       const records = Array.isArray(parsed) ? parsed : [parsed];
@@ -610,6 +626,66 @@ function systemBrowserExecutablePaths(env = process.env, home = require('os').ho
   return ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser'];
 }
 
+function isSystemBrowserDataRoot(candidate, options = {}) {
+  const raw = path.resolve(String(candidate || ''));
+  const real = realPathOrResolved(raw);
+  const browserRoots = options.browserRoots || systemBrowserDataRoots(options.env, options.home, options.platform);
+  const hit = browserRoots.find((browserRoot) => {
+    const realBrowserRoot = realPathOrResolved(browserRoot);
+    return isPathInsideOrEqual(raw, browserRoot)
+      || isPathInsideOrEqual(browserRoot, raw)
+      || isPathInsideOrEqual(real, realBrowserRoot)
+      || isPathInsideOrEqual(realBrowserRoot, real);
+  });
+  return hit ? path.resolve(hit) : null;
+}
+
+function isLegacyForbiddenKernelPath(candidate) {
+  const raw = String(candidate || '').trim();
+  if (!raw) return false;
+  return [
+    /(?:^|[/\\])wayfern(?:[/\\.]|$)/i,
+    /donutbrowser/i,
+    /openbrowser_148/i,
+    /(?:^|[/\\])kernels[/\\](?:windows-x64|macos-arm64|macos-x64|openbrowser|wayfern)(?:[/\\]|$)/i,
+    /(?:^|[/\\])OpenBrowser[/\\]runtime[/\\]/i,
+    /libskit/i,
+    /HubStudio/i,
+  ].some((re) => re.test(raw));
+}
+
+/**
+ * Policy 1: Is the browser executable allowed?
+ * Official signed/verified standard browsers are allowed; legacy/third-party kernels are rejected.
+ */
+function evaluateBrowserExecutablePolicy(binaryPath, verificationResult = null) {
+  const raw = String(binaryPath || '').trim();
+  if (!raw) return { allowed: false, reason: 'Missing browser executable path' };
+  if (isLegacyForbiddenKernelPath(raw)) {
+    return { allowed: false, reason: `Legacy or Wayfern kernel path is blocked: ${raw}` };
+  }
+  if (!verificationResult || !verificationResult.ok) {
+    return {
+      allowed: false,
+      reason: verificationResult?.reason || 'Browser executable failed pre-launch verification',
+      status: verificationResult?.status || 'unverified',
+    };
+  }
+  return {
+    allowed: true,
+    executablePath: verificationResult.realPath || verificationResult.executablePath || path.resolve(raw),
+    status: verificationResult.status,
+  };
+}
+
+/**
+ * Policy 2: Is the user data directory allowed?
+ * System browser default user-data roots, overlapping directories, and symlinks/junctions are strictly forbidden.
+ */
+async function evaluateUserDataDirPolicy(dataRoot, profileRoot, profileId, options = {}) {
+  return validateProfileRootSecure(dataRoot, profileRoot, profileId, options);
+}
+
 function isSystemBrowserExecutable(binaryPath, options = {}) {
   const raw = path.resolve(String(binaryPath || ''));
   let resolved = normalizedPath(raw);
@@ -740,6 +816,13 @@ async function validateProfileRootSecure(dataRoot, profileRoot, profileId, optio
   if (!isPathInsideOrEqual(realRoot, realBase) || normalizedPath(realRoot) === normalizedPath(realBase)) {
     return { ok: false, message: 'profile root resolves outside environment data directory', root: realRoot };
   }
+  const expectedReal = path.resolve(path.join(realBase, profileId));
+  if (normalizedPath(realRoot) !== normalizedPath(expectedReal)) {
+    return { ok: false, message: 'profile root resolves to an overlapping or aliased directory', root: realRoot, expected: expectedReal };
+  }
+  if (isSystemBrowserDataRoot(realRoot, options)) {
+    return { ok: false, message: 'profile root conflicts with a system browser data directory', root: realRoot };
+  }
   return { ok: true, root: lexical.root, realRoot };
 }
 
@@ -781,6 +864,10 @@ module.exports = {
   systemBrowserDataRoots,
   systemBrowserExecutablePaths,
   isSystemBrowserExecutable,
+  isSystemBrowserDataRoot,
+  isLegacyForbiddenKernelPath,
+  evaluateBrowserExecutablePolicy,
+  evaluateUserDataDirPolicy,
   validateDataRootIsolation,
   validateDataRootIsolationSecure,
   ensureDataRootIsolationSecure,

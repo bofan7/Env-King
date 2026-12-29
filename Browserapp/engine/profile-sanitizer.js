@@ -1,6 +1,6 @@
 "use strict";
 
-const { assertProfileId } = require("../automation/isolation");
+const { assertProfileId, isLegacyForbiddenKernelPath } = require("../automation/isolation");
 const { normalizeIpLookupChannel } = require("../proxy-forwarder");
 const { profileProxyAssociation, normalizedProxyAssociationId } = require("./proxy-helpers");
 
@@ -47,6 +47,17 @@ function sanitizeProfile(value) {
       ? value.allowFailedProxy
       : Boolean(proxyMetaValue.ignoreBrokenProxy ?? value.ignoreBrokenProxy);
 
+  const rawBrowserControlMode = String(value.browserControlMode || advancedValue.browserControlMode || "standard").trim().toLowerCase();
+  const browserControlMode = rawBrowserControlMode === "advanced" ? "advanced" : "standard";
+  const rawBrowserEngineId = String(value.browserEngineId || value.kernelId || "chrome-stable").trim().toLowerCase();
+  const browserEngineId = ["chrome-stable", "chrome-for-testing", "chromium"].includes(rawBrowserEngineId)
+    ? rawBrowserEngineId
+    : "chrome-stable";
+  const rawBrowserPath = String(value.browserExecutablePath || value.browserPath || "").trim();
+  if (rawBrowserPath && isLegacyForbiddenKernelPath(rawBrowserPath)) {
+    throw new Error("Legacy or Wayfern browser executable paths are not allowed");
+  }
+
   return {
     id,
     number: Number.isInteger(number) && number > 0 ? number : null,
@@ -55,7 +66,10 @@ function sanitizeProfile(value) {
     name: value.name.slice(0, 100),
     title: String(value.title || value.displayName || "").slice(0, 120),
     startUrl: effectiveStartUrl,
-    browser: "Google Chrome",
+    browser: browserEngineId === "chrome-for-testing" ? "Chrome for Testing" : (browserEngineId === "chromium" ? "Chromium" : "Google Chrome"),
+    browserEngineId,
+    browserControlMode,
+    browserExecutablePath: rawBrowserPath ? rawBrowserPath.slice(0, 1024) : null,
     os: String(value.os || value.fingerprint?.os || value.privacy?.fingerprint?.os || "Windows").slice(0, 40),
     location: String(value.location || "Local").slice(0, 80),
     networkMode,

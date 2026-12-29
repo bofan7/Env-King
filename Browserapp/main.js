@@ -30,14 +30,18 @@ const { startAutomation } = require('./automation');
 const cloudSync = require('./automation/cloud-sync');
 const { fetchProviderProxies, batchSpeedTest } = require('./automation/proxy-providers');
 const credentialCrypto = require('./credential-crypto');
+const { ProxyStore } = require('./automation/proxy-store');
 const { validateDataRootIsolationSecure, ensureDataRootIsolationSecure, assertProfileId, terminateProcessesUsingProfile } = require('./automation/isolation');
+const { killProcessTree } = require('./automation/protocol/cross-platform');
 const { createCrashHandler, buildHelperProcessGoneReport } = require('./automation/crash-report');
 const { writeBrowserStartupDiagnostic } = require('./engine/diagnostics');
 
 const appDataRoot = app.getPath('appData');
-const userDataRoot = path.join(appDataRoot, 'openbrowser');
-app.setName('OpenBrowser');
-try { process.title = 'OpenBrowser'; } catch (_) { /* ignore */ }
+const userDataRoot = process.env.ENV_KING_USER_DATA
+  ? path.resolve(process.env.ENV_KING_USER_DATA)
+  : path.join(appDataRoot, 'env-king');
+app.setName('Env King');
+try { process.title = 'Env King'; } catch (_) { /* ignore */ }
 // Guard: root/sudo would isolate configs under /var/root and break CPU/memory UI sync.
 try {
   const uid = typeof process.getuid === 'function' ? process.getuid() : null;
@@ -62,19 +66,14 @@ if (!gotSingleInstanceLock) {
 const defaultProfileDataRoot = path.join(app.getPath('userData'), 'browser-profiles-v2');
 const localSettingsFile = path.join(app.getPath('userData'), 'openbrowser-local-settings.json');
 
-const UPDATE_REPOSITORY = 'sheying2013/OpenBrowser';
-const UPDATE_API_URL = `https://api.github.com/repos/${UPDATE_REPOSITORY}/releases/latest`;
-const UPDATE_LATEST_HTML = `https://github.com/${UPDATE_REPOSITORY}/releases/latest`;
-const UPDATE_RELEASES_ATOM = `https://github.com/${UPDATE_REPOSITORY}/releases.atom`;
-const UPDATE_ASSETS = Object.freeze({
-  'darwin:x64': 'OpenBrowser-macOS-x86_64.dmg',
-  'darwin:arm64': 'OpenBrowser-macOS-arm64-with-kernel.dmg',
-  'win32:x64': 'OpenBrowser-Windows-x86_64-with-kernel.exe',
-  'linux:x64': 'OpenBrowser-Linux-x86_64-with-kernel.tar.gz',
-});
+const UPDATE_REPOSITORY = '';
+const UPDATE_API_URL = '';
+const UPDATE_LATEST_HTML = '';
+const UPDATE_RELEASES_ATOM = '';
+const UPDATE_ASSETS = Object.freeze({});
 const UPDATE_MAX_BYTES = 1024 * 1024 * 1024;
 const UPDATE_TIMEOUT_MS = 20000;
-const UPDATE_ALLOWED_HOSTS = new Set(['github.com', 'objects.githubusercontent.com', 'release-assets.githubusercontent.com']);
+const UPDATE_ALLOWED_HOSTS = new Set([]);
 
 function updatePlatformKey() {
   return `${process.platform}:${process.arch}`;
@@ -283,86 +282,29 @@ async function fetchUpdateRelease() {
  * green = up to date; red = remote is newer.
  */
 async function checkAppUpdate() {
-  const assetName = updateAssetName();
-  const currentVersion = app.getVersion();
-  const meta = await resolveLatestReleaseMeta();
-  const remoteVersion = meta.remoteVersion;
-  if (!remoteVersion) throw new Error('GitHub Release has no version tag');
-  const upToDate = compareVersions(remoteVersion, currentVersion) <= 0;
-  let asset = null;
-  if (assetName) {
-    asset = await resolveReleaseAsset(remoteVersion, assetName);
-    // Prefer API asset URL if present
-    if (meta.apiRelease && Array.isArray(meta.apiRelease.assets)) {
-      const fromApi = meta.apiRelease.assets.find((item) => item?.name === assetName);
-      if (fromApi?.browser_download_url && updateUrlIsAllowed(fromApi.browser_download_url, assetName)) {
-        asset = { name: fromApi.name, size: Number(fromApi.size) || 0, browser_download_url: fromApi.browser_download_url };
-      }
-    }
-  }
   return {
-    // supported = can show green/red for this build (always when we resolved a remote tag)
-    supported: true,
-    canDownload: Boolean(assetName && asset?.browser_download_url),
-    repository: UPDATE_REPOSITORY,
-    currentVersion,
-    remoteVersion,
-    upToDate,
-    releaseName: meta.releaseName || remoteVersion,
-    releaseUrl: meta.releaseUrl || `https://github.com/${UPDATE_REPOSITORY}/releases`,
+    supported: false,
+    canDownload: false,
+    repository: null,
+    currentVersion: app.getVersion(),
+    remoteVersion: app.getVersion(),
+    upToDate: true,
+    releaseName: app.getVersion(),
+    releaseUrl: null,
     platform: process.platform,
     arch: process.arch,
-    source: meta.source || 'unknown',
-    asset: asset ? { name: asset.name, size: asset.size || 0, browser_download_url: asset.browser_download_url } : null,
+    source: 'local-disabled',
+    asset: null,
   };
 }
 
 async function downloadAppUpdate() {
-  const result = await checkAppUpdate();
-  if (!result.canDownload || !result.asset?.name) throw new Error('This platform has no published OpenBrowser installer package');
-  if (result.upToDate) return { success: false, upToDate: true, version: result.currentVersion, assetName: result.asset.name };
-  const downloadUrl = result.asset.browser_download_url
-    || `https://github.com/${UPDATE_REPOSITORY}/releases/download/v${result.remoteVersion}/${result.asset.name}`;
-  if (!updateUrlIsAllowed(downloadUrl, result.asset.name)) throw new Error('The selected update package URL is not trusted');
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 120000);
-  const extension = path.extname(result.asset.name).toLowerCase();
-  const baseName = path.basename(result.asset.name, extension);
-  const temporaryPath = path.join(app.getPath('downloads'), `${baseName}-${randomUUID()}${extension}`);
-  let received = 0;
-  try {
-    const response = await fetch(downloadUrl, {
-      headers: { Accept: 'application/octet-stream', 'User-Agent': `OpenBrowser/${app.getVersion()}` },
-      signal: controller.signal,
-    });
-    if (!response.ok || !response.body) throw new Error(`Update download failed (${response.status})`);
-    const contentLength = Number(response.headers.get('content-length')) || 0;
-    if (contentLength > UPDATE_MAX_BYTES) throw new Error('Update package is too large');
-    await fsp.mkdir(path.dirname(temporaryPath), { recursive: true });
-    const file = await fsp.open(temporaryPath, 'w');
-    try {
-      const reader = response.body.getReader();
-      while (true) {
-        const chunk = await reader.read();
-        if (chunk.done) break;
-        received += chunk.value.byteLength;
-        if (received > UPDATE_MAX_BYTES) throw new Error('Update package is too large');
-        await file.write(Buffer.from(chunk.value));
-        emit({ type: 'app-update-progress', received, total: contentLength || result.asset.size || 0, percent: contentLength ? Math.min(100, Math.round(received / contentLength * 100)) : null, version: result.remoteVersion });
-      }
-    } finally {
-      await file.close();
-    }
-    emit({ type: 'app-update-progress', received, total: contentLength || result.asset.size || received, percent: 100, version: result.remoteVersion });
-    const openError = await shell.openPath(temporaryPath);
-    if (openError) shell.showItemInFolder(temporaryPath);
-    return { success: true, path: temporaryPath, version: result.remoteVersion, assetName: result.asset.name };
-  } catch (error) {
-    await fsp.rm(temporaryPath, { force: true }).catch(() => {});
-    throw error;
-  } finally {
-    clearTimeout(timer);
-  }
+  return {
+    success: false,
+    upToDate: true,
+    disabled: true,
+    message: 'Upstream OpenBrowser auto-update is disabled in Env King',
+  };
 }
 
 
@@ -499,28 +441,18 @@ async function pushAppUpdateStatus({ check = true } = {}) {
 }
 
 function startAppUpdateWatcher() {
-  // Paint cached green/red immediately so UI never sticks on yellow/checking
-  loadCachedAppUpdateStatus().then((cached) => {
-    if (cached) {
-      emit({
-        type: 'app-update-status',
-        light: appUpdateLightFromResult(cached),
-        checkedAt: new Date().toISOString(),
-        ...cached,
-        stale: true,
-      });
-    }
-  }).catch(() => {});
-
-  const run = () => {
-    pushAppUpdateStatus({ check: true }).catch((error) => {
-      console.warn('OpenBrowser update check failed:', error.message || error);
-    });
-  };
-  setTimeout(run, APP_UPDATE_STARTUP_DELAY_MS);
-  if (appUpdateWatchTimer) clearInterval(appUpdateWatchTimer);
-  appUpdateWatchTimer = setInterval(run, APP_UPDATE_POLL_MS);
-  if (typeof appUpdateWatchTimer.unref === 'function') appUpdateWatchTimer.unref();
+  // Env King Phase 1: Do NOT poll upstream OpenBrowser GitHub releases automatically.
+  emit({
+    type: 'app-update-status',
+    light: 'green',
+    supported: false,
+    canDownload: false,
+    currentVersion: app.getVersion(),
+    remoteVersion: app.getVersion(),
+    upToDate: true,
+    source: 'local-disabled',
+    checkedAt: new Date().toISOString(),
+  });
 }
 
 function normalizeProfileDataRoot(value) {
@@ -542,6 +474,7 @@ function defaultLocalSettings() {
     cloud: cloudSync.defaultCloudConfig(),
     uiGroups: [],
     closeAction: 'ask',
+    browserControlMode: 'standard',
   };
 }
 
@@ -567,6 +500,7 @@ function cacheFromSavedSettings(saved) {
     cloud: { ...cloudSync.defaultCloudConfig(), ...(saved.cloud || {}) },
     uiGroups: Array.isArray(saved.uiGroups) ? saved.uiGroups : [],
     closeAction: normalizeCloseAction(saved.closeAction),
+    browserControlMode: saved.browserControlMode === 'advanced' ? 'advanced' : 'standard',
   };
 }
 
@@ -1733,6 +1667,9 @@ async function createWindow() {
       .catch(() => { try { if (!win.isDestroyed()) hideMainWindowToTray(win); } catch (_) {} });
   });
   win.once('ready-to-show', () => {
+    if (process.env.ENV_KING_PERF_TIMING === '1') {
+      console.log(`[envking-timing] ready-to-show=${Date.now()}`);
+    }
     if (win.isDestroyed()) return;
     win.show();
     if (win.isMinimized()) win.restore();
@@ -1745,12 +1682,31 @@ async function createWindow() {
     onBlocked: ({ url, reason }) => console.warn('[shell] blocked navigation:', url, reason),
   });
   await win.loadFile('index.html');
+  if (process.env.ENV_KING_PERF_TIMING === '1' && !win.isDestroyed()) {
+    win.webContents.executeJavaScript(`new Promise((resolve) => {
+      const check = () => {
+        const btn = document.getElementById('create-profile');
+        const table = document.getElementById('profile-table');
+        if (btn && table && !btn.disabled) {
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve(Date.now())));
+        } else {
+          setTimeout(check, 25);
+        }
+      };
+      check();
+    })`).then((ts) => {
+      console.log(`[envking-timing] ui-interactive=${ts}`);
+    }).catch(() => {});
+  }
   if (!win.isVisible()) win.show();
   if (win.isMinimized()) win.restore();
   win.focus();
 }
 
 app.whenReady().then(async () => {
+  if (process.env.ENV_KING_PERF_TIMING === '1') {
+    console.log(`[envking-timing] app-ready=${Date.now()}`);
+  }
   try { app.setName('OpenBrowser'); } catch (_) { /* ignore */ }
   try { process.title = 'OpenBrowser'; } catch (_) { /* ignore */ }
   if (process.platform === 'darwin' && app.dock) {
@@ -1786,25 +1742,29 @@ app.whenReady().then(async () => {
   const localSettings = await loadLocalSettings();
   const initialRootCheck = await ensureDataRootIsolationSecure(localSettings.profileDataRoot);
   if (!initialRootCheck.ok) throw new Error(initialRootCheck.message);
+  const browserControlMode = localSettings.browserControlMode === 'advanced' ? 'advanced' : 'standard';
   engine = new BrowserEngine(app, {
     profileDataRoot: localSettings.profileDataRoot,
     getHostScaleFactor: pickDisplayScaleFactor,
+    browserControlMode,
   });
   liveSync = new LiveSyncController(engine, handleLiveSyncEvent);
   try {
     await engine.init(path.join(__dirname, 'bundled-extension'));
   } catch (error) {
-    console.error('OpenBrowser engine initialization failed:', error);
-    dialog.showErrorBox('OpenBrowser 启动失败', `无法加载环境数据，已停止启动以保护现有数据。\n\n${error.message}`);
+    console.error('Env King engine initialization failed:', error);
+    dialog.showErrorBox('Env King 启动失败', `无法加载环境数据，已停止启动以保护现有数据。\n\n${error.message}`);
     app.quit();
     return;
   }
-  try {
-    const startPage = await engine.ensureStartPage();
-    startPage.setEngine?.(engine);
-    console.log('OpenBrowser start page:', startPage.info?.() || startPage.port);
-  } catch (error) {
-    console.error('OpenBrowser start page server failed:', error.message);
+  if (browserControlMode === 'advanced') {
+    try {
+      const startPage = await engine.ensureStartPage();
+      startPage.setEngine?.(engine);
+      console.log('Env King start page:', startPage.info?.() || startPage.port);
+    } catch (error) {
+      console.error('Env King start page server failed:', error.message);
+    }
   }
   engine.on((value) => {
     emit(value);
@@ -1833,33 +1793,44 @@ app.whenReady().then(async () => {
   startShortcutBridge();
   registerTextShortcuts();
 
-  try {
-    automation = await startAutomation({
-      app,
-      engine,
-      liveSync,
-      beginSync,
-      endSync,
-      restartSync,
-      getSyncState: syncSnapshot,
-      setSelection: (ids) => {
-        syncSelection = sanitizeIds(ids);
-        syncState.selected = [...syncSelection];
-        emit({ type: 'sync-state', ...syncSnapshot() });
-      },
-      tile,
-      emit,
-      port: (process.env.OPENBROWSER_API_PORT !== undefined && String(process.env.OPENBROWSER_API_PORT).trim() !== '' && Number.isFinite(Number(process.env.OPENBROWSER_API_PORT)))
-        ? Number(process.env.OPENBROWSER_API_PORT)
-        : require('./automation/local-api-server').selectRandomApiPort(),
-      apiKey: process.env.OPENBROWSER_API_KEY || undefined,
-    });
-    if (automation?.info) {
-      await require('./automation/local-api-server').writeAutomationInfo(app.getPath('userData'), automation.info);
+  // Always load local ProxyStore so profile network UI works cleanly in standard mode
+  // without starting Local API, MCP, or RPA listeners.
+  const localProxyStore = new ProxyStore(path.join(app.getPath('userData'), 'proxy-library.json'));
+  await localProxyStore.load();
+  await engine?.setProxyStore?.(localProxyStore);
+
+  // Standard mode keeps Local API / MCP / RPA disabled by default.
+  const enableAutomation = process.env.ENV_KING_ENABLE_AUTOMATION === '1'
+    || localSettings.browserControlMode === 'advanced';
+  if (enableAutomation) {
+    try {
+      automation = await startAutomation({
+        app,
+        engine,
+        liveSync,
+        beginSync,
+        endSync,
+        restartSync,
+        getSyncState: syncSnapshot,
+        setSelection: (ids) => {
+          syncSelection = sanitizeIds(ids);
+          syncState.selected = [...syncSelection];
+          emit({ type: 'sync-state', ...syncSnapshot() });
+        },
+        tile,
+        emit,
+        port: (process.env.OPENBROWSER_API_PORT !== undefined && String(process.env.OPENBROWSER_API_PORT).trim() !== '' && Number.isFinite(Number(process.env.OPENBROWSER_API_PORT)))
+          ? Number(process.env.OPENBROWSER_API_PORT)
+          : require('./automation/local-api-server').selectRandomApiPort(),
+        apiKey: process.env.OPENBROWSER_API_KEY || undefined,
+      });
+      if (automation?.info) {
+        await require('./automation/local-api-server').writeAutomationInfo(app.getPath('userData'), automation.info);
+      }
+    } catch (error) {
+      emit({ type: 'local-api-error', message: error.message });
+      console.error('Local API failed to start:', error.message);
     }
-  } catch (error) {
-    emit({ type: 'local-api-error', message: error.message });
-    console.error('Local API failed to start:', error.message);
   }
 
   registerTrustedIpc('system:info', () => ({
@@ -1872,6 +1843,7 @@ app.whenReady().then(async () => {
     startPage: engine.startPageServer?.info?.() || null,
     kernel: engine.kernelStatus(),
     kernelSelection: engine.browserSelection(),
+    browserControlMode: engine.browserControlMode,
     systemBrowsers: engine.systemBrowserCandidates().filter((item) => fs.existsSync(item.path)),
     preferIndependentKernel: engine.preferIndependentKernel,
     allowSystemBrowserFallback: engine.allowSystemBrowserFallback,
@@ -1901,9 +1873,7 @@ app.whenReady().then(async () => {
   });
   registerTrustedIpc('app:update-download', () => downloadAppUpdate());
   registerTrustedIpc('app:open-github', async () => {
-    const url = `https://github.com/${UPDATE_REPOSITORY}`;
-    await shell.openExternal(url);
-    return { success: true, url };
+    return { success: false, disabled: true, url: null };
   });
   registerTrustedIpc('system:set-ui-chrome', (_event, payload) => {
     const win = BrowserWindow.fromWebContents(_event.sender) || mainWindow;
@@ -2206,8 +2176,9 @@ app.whenReady().then(async () => {
   });
 
   const proxyStore = () => {
-    if (!automation?.proxyStore) throw new Error('代理库未就绪');
-    return automation.proxyStore;
+    const store = automation?.proxyStore || localProxyStore;
+    if (!store) throw new Error('代理库未就绪');
+    return store;
   };
   registerTrustedIpc('proxy:list', (_event, filter) => proxyStore().list(filter || {}));
   registerTrustedIpc('proxy:get', (_event, id) => proxyStore().get(String(id || '')));
@@ -2570,13 +2541,15 @@ async function stopAllForQuit() {
     for (const id of remaining) {
       const item = engine.running?.get(id) || engine.starting?.get(id) || engine.stopping?.get(id);
       if (item?.pid) {
-        try {
-          if (process.platform === 'win32') {
-            require('child_process').execFileSync('taskkill.exe', ['/PID', String(item.pid), '/T', '/F'], { windowsHide: true, timeout: 3000 });
-          } else {
-            process.kill(item.pid, 'SIGKILL');
-          }
-        } catch (_) {}
+        await killProcessTree(item.pid, {
+          force: true,
+          expectedExecutables: [item.launchBinary || item.browser?.path].filter(Boolean),
+          expectedUserDataDir: item.root || null,
+          expectedProfileId: id,
+          expectedCreationTimeMs: item.processCreationTimeMs || null,
+          requireCreationTime: Boolean(item.processCreationTimeMs),
+          requireUserDataDir: Boolean(item.root),
+        }).catch(() => {});
       }
       if (item?.root) {
         // Synchronous helper: one root failing must not skip the rest of `remaining`.
@@ -2671,6 +2644,9 @@ app.on('before-quit', (event) => {
   beginQuitCleanup();
 });
 app.on('will-quit', () => {
+  if (process.env.ENV_KING_PERF_TIMING === '1') {
+    console.log(`[envking-timing] will-quit=${Date.now()}`);
+  }
   stopShortcutBridge();
   // before-quit owns the awaited shutdown chain. Do not invoke automation.stop()
   // a second time while local API/RPA/proxy resources are already being closed.

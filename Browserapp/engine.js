@@ -33,12 +33,30 @@ const { resolveProfileLanguage, resolveProfileTimezone, localeFromCountryCode } 
 const { applyLanguagePreferences, verifyLanguagePreferences, syncProfileLocalState } = require('./automation/profile-file-consistency');
 const { mergeLoadExtensionArgs } = require('./automation/protocol/app-center-protocol');
 const { prepareMarkerExtension, prepareMacDockWrapper, normalizeEnvNumber } = require('./automation/env-icon');
-const { toFileUrl, killProcessTree } = require('./automation/protocol/cross-platform');
+const { toFileUrl, killProcessTree, inspectProcessMetadataAsync } = require('./automation/protocol/cross-platform');
 const { platformPreflight } = require('./automation/platform-preflight');
 const { buildFingerprint, buildWorkerInjectionScript, chromeArgsForFingerprint, applyFingerprintToTab } = require('./automation/fingerprint');
 const isolation = require('./automation/isolation');
-const { lockPath, acquireProfileLock, updateProfileLock, releaseProfileLock, scanProcessesUsingProfile, isPidAlive, auditIsolation, isSystemBrowserExecutable, isPathInsideOrEqual, validateDataRootIsolationSecure, validateProfileRootSecure, assertProfileId, assertSafeProfileChild } = isolation;
-const { BrowserKernelManager, ensureKernelReadyForLaunch } = require('./automation/browser-kernel');
+const {
+  lockPath,
+  acquireProfileLock,
+  updateProfileLock,
+  releaseProfileLock,
+  scanProcessesUsingProfile,
+  scanProcessesUsingProfileAsync,
+  isPidAlive,
+  auditIsolation,
+  isSystemBrowserExecutable,
+  isSystemBrowserDataRoot,
+  isLegacyForbiddenKernelPath,
+  evaluateBrowserExecutablePolicy,
+  isPathInsideOrEqual,
+  validateDataRootIsolationSecure,
+  validateProfileRootSecure,
+  assertProfileId,
+  assertSafeProfileChild,
+} = isolation;
+const { BrowserKernelManager, ensureKernelReadyForLaunch, isWayfernKernel } = require('./automation/browser-kernel');
 const { ensureStartPageServer, getStartPageServer } = require('./automation/start-page-server');
 const {
   isOpenBrowser148,
@@ -1016,25 +1034,13 @@ class BrowserEngine {
     // Layout: Browserapp/kernels/macos-x64/chrome_148/openbrowser_148/OpenBrowser.app/...
     // Env override: OPENBROWSER_KERNEL_ROOT = dir that contains openbrowser/ chrome_148 ...
     const resourceRoots = [];
-    try {
-      if (typeof process !== 'undefined' && process.resourcesPath) resourceRoots.push(process.resourcesPath);
-    } catch (_) {}
-    try {
-      resourceRoots.push(__dirname);
-      resourceRoots.push(path.join(__dirname, 'kernels'));
-      resourceRoots.push(path.join(__dirname, 'resources'));
-      resourceRoots.push(path.join(__dirname, '..', 'resources'));
-    } catch (_) {}
-    try {
-      const envRoot = String(process.env.OPENBROWSER_KERNEL_ROOT || '').trim();
-      if (envRoot) resourceRoots.push(envRoot);
-    } catch (_) {}
+    // Phase 1: Do NOT scan legacy kernels/ seeds or OPENBROWSER_KERNEL_ROOT / OPENBROWSER_INSTALLED_KERNEL_ROOT.
     this.kernelManager = new BrowserKernelManager(app.getPath('userData'), {
       onProgress: (p) => this.emit({ type: 'kernel-progress', ...p }),
-      resourceRoots,
+      resourceRoots: [],
     });
-    this.preferIndependentKernel = options.preferIndependentKernel !== false;
-    // A fingerprint environment must never launch the user's installed browser.
+    this.browserControlMode = options.browserControlMode === 'advanced' ? 'advanced' : 'standard';
+    this.preferIndependentKernel = true;
     this.allowSystemBrowserFallback = false;
     this.systemBrowserPath = null;
     this.kernelBootstrapPromise = null;
@@ -1053,12 +1059,19 @@ class BrowserEngine {
 
   candidates() {
     const list = [];
-    // 1) Independent kernel (integrated / custom) — first priority
-    const independent = this.kernelManager.resolveInstalled();
-    if (independent) list.push({ name: independent.name, path: independent.path, independent: true, version: independent.version, source: independent.source });
-
-    // 2) System browsers are exposed for explicit manual selection only.
-    for (const item of this.systemBrowserCandidates()) list.push({ ...item, independent: false });
+    const primary = this.kernelManager.resolveInstalled();
+    if (primary) {
+      list.push({
+        name: primary.name,
+        providerId: primary.providerId || primary.source,
+        path: primary.path,
+        independent: true,
+        verified: Boolean(primary.verified),
+        version: primary.version,
+        source: primary.source,
+        capabilities: primary.capabilities || null,
+      });
+    }
     return list.filter((item, index, all) => fs.existsSync(item.path) && all.findIndex((other) => other.path === item.path) === index);
   }
 
@@ -1372,12 +1385,19 @@ class BrowserEngine {
   }
 
   async ensureKernelBootstrap() {
-    if (this.kernelStatus().installed) return this.kernelStatus().kernel;
     if (!this.kernelBootstrapPromise) {
-      this.emit({ type: 'kernel-progress', phase: 'bootstrap', message: '首次启动：正在定位内置独立浏览器内核…' });
-      this.kernelBootstrapPromise = this.ensureIndependentKernel(false)
+      this.emit({ type: 'kernel-progress', phase: 'bootstrap', message: '正在验证本地标准浏览器内核…' });
+      this.kernelBootstrapPromise = (async () => {
+        await this.kernelManager.loadMeta();
+        const kernel = await this.kernelManager.resolveInstalledAsync();
+        if (!kernel) {
+          throw new Error('未找到已验证的标准浏览器内核（Google Chrome Stable / Chrome for Testing / Chromium）。请从官方渠道安装 Google Chrome：https://www.google.com/chrome/');
+        }
+        this.emit({ type: 'kernel-ready', kernel });
+        return kernel;
+      })()
         .catch((error) => {
-          this.emit({ type: 'kernel-error', message: '内置独立内核不可用：' + error.message });
+          this.emit({ type: 'kernel-error', message: error.message });
           throw error;
         })
         .finally(() => { this.kernelBootstrapPromise = null; });
@@ -1386,8 +1406,7 @@ class BrowserEngine {
   }
 
   /**
-   * Resolve the integrated independent kernel only.
-   * Runtime auto-download of Wayfern / Chrome for Testing is permanently disabled.
+   * Resolve verified standard browser provider without runtime third-party downloads.
    */
   async ensureIndependentKernel(force = false) {
     const kernel = await this.kernelManager.ensureIntegrated(force);
@@ -1399,17 +1418,23 @@ class BrowserEngine {
     return this.kernelManager.checkUpdate();
   }
 
-  async setCustomKernel(binaryPath) {
-    const kernel = await this.kernelManager.setCustomBinary(binaryPath);
+  async setCustomKernel(binaryPath, options = {}) {
+    const kernel = await this.kernelManager.setCustomBinary(binaryPath, options);
     this.emit({ type: 'kernel-ready', kernel });
     return kernel;
   }
 
-  async setKernelPolicy({ preferIndependentKernel, allowSystemBrowserFallback, systemBrowserPath } = {}) {
+  async setKernelPolicy({ preferIndependentKernel, allowSystemBrowserFallback, systemBrowserPath, browserControlMode } = {}) {
     if (typeof preferIndependentKernel === 'boolean') this.preferIndependentKernel = preferIndependentKernel;
     if (typeof allowSystemBrowserFallback === 'boolean') this.allowSystemBrowserFallback = allowSystemBrowserFallback;
+    if (browserControlMode === 'standard' || browserControlMode === 'advanced') {
+      this.browserControlMode = browserControlMode;
+    }
     if (systemBrowserPath !== undefined) {
       const candidate = String(systemBrowserPath || '').trim();
+      if (candidate && (isLegacyForbiddenKernelPath(candidate) || isWayfernKernel({ path: candidate }))) {
+        throw new Error('已禁止选择旧版或第三方定制内核');
+      }
       if (candidate && !this.systemBrowserCandidates().some((item) => item.path === candidate)) {
         throw new Error('所选本机浏览器不存在或不是支持的浏览器');
       }
@@ -1420,6 +1445,7 @@ class BrowserEngine {
       preferIndependentKernel: this.preferIndependentKernel,
       allowSystemBrowserFallback: this.allowSystemBrowserFallback,
       systemBrowserPath: this.systemBrowserPath,
+      browserControlMode: this.browserControlMode,
       status: this.kernelStatus(),
     };
   }
@@ -2593,33 +2619,48 @@ class BrowserEngine {
 
   profileRoot(id) { return path.join(this.profileDataRootPath, assertProfileId(id)); }
 
-  browserSelection() {
-    const list = this.candidates();
-    const independent = list.find((item) => item.independent);
-    if (this.allowSystemBrowserFallback && this.systemBrowserPath) {
-      const manual = list.find((item) => !item.independent && item.path === this.systemBrowserPath);
-      if (manual) return { mode: 'system-manual', browser: manual };
+  browserSelection(profile = null) {
+    if (profile?.browserExecutablePath) {
+      if (isLegacyForbiddenKernelPath(profile.browserExecutablePath) || isWayfernKernel({ path: profile.browserExecutablePath })) {
+        return {
+          mode: 'blocked',
+          browser: null,
+          message: `已拒绝环境配置中的旧版或第三方定制内核路径 (${profile.browserExecutablePath})。`,
+        };
+      }
     }
-    if (this.preferIndependentKernel) {
-      if (independent) return { mode: 'independent', browser: independent };
-      return { mode: 'blocked', browser: null, message: '未找到内置独立浏览器内核。请确认安装包包含 kernels/，或在「本地设置」选择自定义内核。' };
+    const requestedId = profile?.browserEngineId || 'chrome-stable';
+    const resolved = this.kernelManager.resolveInstalled(requestedId);
+    if (resolved) {
+      if (isLegacyForbiddenKernelPath(resolved.path) || isWayfernKernel(resolved)) {
+        return {
+          mode: 'blocked',
+          browser: null,
+          message: '检测到旧版或 Wayfern 内核路径，已按安全策略拒绝启动。',
+        };
+      }
+      const policy = evaluateBrowserExecutablePolicy(resolved.path, resolved.verification || { ok: Boolean(resolved.verified), status: 'verified' });
+      if (!policy.allowed) {
+        return {
+          mode: 'blocked',
+          browser: null,
+          message: `浏览器校验失败：${policy.reason}`,
+        };
+      }
+      return { mode: 'verified-standard', browser: resolved };
     }
-    const browser = independent || list[0];
-    if (!browser) return { mode: 'blocked', browser: null, message: '未找到可用浏览器内核' };
-    if (!browser.independent && (!this.allowSystemBrowserFallback || browser.path !== this.systemBrowserPath)) {
-      return { mode: 'blocked', browser: null, message: '未找到内置独立浏览器内核。请确认安装包包含 kernels/，或在「本地设置」选择自定义内核。' };
-    }
-    return { mode: browser.independent ? 'independent' : 'system-manual', browser };
+    return {
+      mode: 'blocked',
+      browser: null,
+      message: '未找到已验证的标准浏览器（Google Chrome Stable / Chrome for Testing / Chromium）。请从官方渠道安装：https://www.google.com/chrome/',
+    };
   }
 
-  chooseBrowser() {
-    const selection = this.browserSelection();
+  chooseBrowser(profile = null) {
+    const selection = this.browserSelection(profile);
     if (selection.browser) {
-      if (isSystemBrowserExecutable(selection.browser.path) && !this.allowSystemBrowserFallback) {
-        throw new Error('已阻止使用本机浏览器。请安装或选择独立 Chromium 内核。');
-      }
-      if (selection.mode === 'system-manual') {
-        this.emit({ type: 'kernel-fallback', message: '用户已手动选择本机浏览器回退。', browser: selection.browser.path });
+      if (isLegacyForbiddenKernelPath(selection.browser.path) || isWayfernKernel(selection.browser)) {
+        throw new Error('已阻止加载 Wayfern 或第三方定制内核。请使用官方标准浏览器。');
       }
       return selection.browser;
     }
@@ -4325,6 +4366,27 @@ class BrowserEngine {
           processAlive = Boolean(error && (error.code === 'EPERM' || error.code === 'EACCES'));
         }
       }
+      if (item.controlMode === 'standard' || item.port == null) {
+        if (!processAlive && item.root) {
+          const scan = await scanProcessesUsingProfileAsync(item.root).catch(() => ({ known: false, pids: [] }));
+          if (scan.known && scan.pids.length > 0) {
+            processAlive = true;
+          }
+        }
+        if (item.cleanedUp || item.stopping || this.running.get(profileId) !== item) return;
+        if (!processAlive) {
+          this.handleBrowserGone(profileId, item, 'process-exit', {
+            expected: true,
+            kill: true,
+            waitForExit: true,
+          }).catch((error) => this.emit({ type: 'sync-error', action: 'watch-cleanup', id: profileId, message: error.message }));
+          return;
+        }
+        if (!item.cleanedUp && !item.stopping && this.running.get(profileId) === item) {
+          item.watchTimer = setTimeout(tick, 2400);
+        }
+        return;
+      }
       try {
         // /json/version proves browser process still exposes CDP
         await cdp.json(`http://127.0.0.1:${item.port}/json/version`);
@@ -4496,19 +4558,13 @@ class BrowserEngine {
         if (!helperDrain.known || helperDrain.pids.length) {
           try {
             const remaining = scanProcessesUsingProfile(item.root);
-            if (remaining?.pids?.length) {
-              for (const p of remaining.pids) {
-                if (p && p !== process.pid) {
-                  try {
-                    if (process.platform === 'win32') {
-                      require('child_process').execFileSync('taskkill.exe', ['/PID', String(p), '/T', '/F'], { windowsHide: true, timeout: 3000 });
-                    } else {
-                      process.kill(p, 'SIGKILL');
-                    }
-                  } catch (_) {}
-                }
-              }
+        if (remaining?.pids?.length) {
+          for (const p of remaining.pids) {
+            if (p && p !== process.pid) {
+              await killProcessTree(p, managedBrowserKillOptions({ ...item, processCreationTimeMs: null }, item.root)).catch(() => {});
             }
+          }
+        }
           } catch (_) {}
           helperDrain = await this.drainProfileHelpers(item.root);
         }
@@ -5186,14 +5242,19 @@ class BrowserEngine {
       await this._releaseCrossProcessDeleteLock(crossPersistLock).catch(() => {});
       releasePersistLock();
     }
-    const extensions = this.assignedExtensions(profile.id);
-    currentStage = 'kernel'; this.emitStartProgress(profile.id, 'kernel', 30, '正在准备浏览器内核…');
-    if (!this.kernelStatus().installed && this.preferIndependentKernel) {
-      // Resolve integrated seed only — never download a remote kernel at start time.
+    const controlMode = (profile.browserControlMode === 'advanced' || this.browserControlMode === 'advanced')
+      ? 'advanced'
+      : 'standard';
+    const extensions = controlMode === 'advanced' ? this.assignedExtensions(profile.id) : [];
+    currentStage = 'kernel'; this.emitStartProgress(profile.id, 'kernel', 30, '正在校验标准浏览器内核…');
+    if (!this.kernelStatus().installed) {
       await this.ensureKernelBootstrap();
     }
     this.assertStartGenerationActive(profile.id, lifecycleGeneration);
     browser = this.chooseBrowser(profile);
+    const activeProvider = this.kernelManager.getProvider(browser.providerId || browser.source || 'chrome-stable', {
+      executablePath: browser.path,
+    });
     const releaseRootLock = await this._acquireProfileStateLock();
     let crossRootLock = null;
     try {
@@ -5222,6 +5283,9 @@ class BrowserEngine {
       startupResources.root = root;
       const rootCheck = await validateProfileRootSecure(this.profileDataRootPath, root, profile.id, { create: true });
       if (!rootCheck.ok) throw new Error('Isolation error: ' + rootCheck.message);
+      if (isSystemBrowserDataRoot(rootCheck.realRoot || root)) {
+        throw new Error('Isolation error: profile directory overlaps with system browser user data');
+      }
       profileLock = await acquireProfileLock(root, {
         profileId: profile.id,
         browser: browser.path,
@@ -5235,12 +5299,11 @@ class BrowserEngine {
     startupResources.lifecycleGeneration = lifecycleGeneration;
     this.assertStartGenerationActive(profile.id, lifecycleGeneration);
     restoreSession = profile.advanced.tabMode === 'restore' || profile.advanced.restoreSession;
-    // Parallelized (independent IO overlaps; Preferences writers stay serialized). See method.
     await this.prepareProfileFilesForStart(root, profile, restoreSession);
     await removeSingletonFiles(root, { attempts: 6, delayMs: 40 });
     const pageNetwork = this.networkInfo.get(profile.id) || {};
     const customStartUrls = this.resolveStartupUrls(profile);
-    const infoStartUrl = profile.advanced.showInfoPage !== false
+    const infoStartUrl = (controlMode === 'advanced' && profile.advanced.showInfoPage !== false)
       ? await this.buildStartPageUrl(
         { ...profile, exitIp: pageNetwork.ip || profile.exitIp || '', title: profile.title || profile.name },
         root,
@@ -5248,35 +5311,14 @@ class BrowserEngine {
         extensions.length
       )
       : null;
-    startUrl = customStartUrls[0] || infoStartUrl;
+    startUrl = customStartUrls[0] || infoStartUrl || 'about:blank';
     const proxyConfig = this.proxyConfig(profile.proxy);
-    // Site-stability keeps static marks; refresh-on-start only when stability is off.
-    const allowSeedRefresh = profile.privacy.refreshFingerprintOnStart && profile.privacy.stabilityMode === 'off';
-    const fingerprint = buildFingerprint({
-      ...profile,
-      fingerprintLaunchSeed: allowSeedRefresh ? crypto.randomBytes(16).toString('hex') : '',
-      kernelVersion: browser.version,
-      exitTimezone: profile.exitTimezone || pageNetwork.timezone || '',
-      exitLatitude: profile.exitLatitude ?? pageNetwork.latitude,
-      exitLongitude: profile.exitLongitude ?? pageNetwork.longitude,
-      engine: this,
-    }, { engine: this });
-    if (proxyConfig) {
-      const meta = profile.proxyMeta || {};
-      const major = Number(meta.tlsChromeMajor)
-        || Number(fingerprint?.uaProfile?.chromeMajor)
-        || Number(String(profile.userAgent || fingerprint?.userAgent || '').match(/Chrome\/(\d+)/)?.[1])
-        || 0;
-      proxyConfig.tlsProfile = {
-        id: meta.tlsProfile || 'auto',
-        chromeMajor: major || undefined,
-      };
-    }
+    const fingerprint = null;
     if (needsProxyBridge(proxyConfig)) {
       proxyForwarder = await startAuthenticatedProxy(proxyConfig, (value) => this.emit({ type: 'proxy-error', id: profile.id, code: value.code, message: value.message }));
       startupResources.proxyForwarder = proxyForwarder;
     }
-    this.emitStartProgress(profile.id, 'configure', 48, '正在配置启动参数…');
+    this.emitStartProgress(profile.id, 'configure', 48, '正在配置标准浏览器启动参数…');
     let args = [
       `--user-data-dir=${root}`,
       `--disk-cache-dir=${path.join(root, 'OpenBrowserCache')}`,
@@ -5287,69 +5329,19 @@ class BrowserEngine {
       '--hide-crash-restore-bubble',
       '--disable-session-crashed-bubble',
       '--disable-background-mode',
-      '--enable-unsafe-extension-debugging',
-      '--extensions-on-chrome-urls',
-      '--enable-features=AutomaticFullscreenContentSetting,WindowPlacement,WindowManagement',
-      '--disable-gesture-requirement-for-presentation',
-      '--disable-fullscreen-low-power-mode',
-      // Random loopback port only; never bind 0.0.0.0. Restrict CDP WebSocket origins
-      // (was * — any local page that learns the port could attach and steal session).
-      '--remote-debugging-port=0',
-      '--remote-allow-origins=http://127.0.0.1,http://localhost',
+      `--window-size=${profile.width || 1280},${profile.height || 820}`,
     ];
-    // Fingerprint chrome flags (UA / webrtc / webgl / lang / window-size)
-    let hostScaleFactor = null;
-    try {
-      hostScaleFactor = this.getHostScaleFactor ? this.getHostScaleFactor() : null;
-    } catch (_) {
-      hostScaleFactor = null;
+    if (profile.language && String(profile.language).trim()) {
+      args.push(`--lang=${String(profile.language).split(',')[0].trim()}`);
     }
-    args = mergeFlags(args, chromeArgsForFingerprint(fingerprint, profile, { hostScaleFactor }), {
-      listFlags: LIST_VALUE_FLAGS,
-    });
-    const langList = (Array.isArray(fingerprint?.languages) && fingerprint.languages.length)
-      ? fingerprint.languages
-      : (Array.isArray(profile?.languages) && profile.languages.length)
-        ? profile.languages
-        : profile?.language
-          ? [profile.language]
-          : [];
-    if (langList.length && !args.some((a) => a.startsWith('--accept-lang='))) {
-      args.push(`--accept-lang=${langList.join(',')}`);
+    if (controlMode === 'advanced') {
+      args.push(
+        '--remote-debugging-port=0',
+        '--remote-allow-origins=http://127.0.0.1,http://localhost'
+      );
     }
-    // openbrowser-148: write profile/init.json so Framework native FP matches buildFingerprint
-    let runtimeFingerprint = fingerprint;
+    let runtimeFingerprint = null;
     kernelWindowName = null;
-    if (isOpenBrowser148(browser)) {
-      try {
-        const written = await writeOpenBrowserKernelInit(root, {
-          fingerprint,
-          profile,
-          browserPath: browser.path,
-          resourceRoots: [
-            path.join(__dirname, 'kernels'),
-            __dirname,
-            path.join(this.app.getPath('userData'), 'kernels'),
-          ],
-        });
-        kernelWindowName = written.windowName;
-        startupResources.kernelWindowName = kernelWindowName;
-        runtimeFingerprint = fingerprintForNativeKernelInject(fingerprint);
-        this.emit({
-          type: 'kernel-init-synced',
-          id: profile.id,
-          windowName: written.windowName,
-          path: written.path,
-        });
-      } catch (error) {
-        this.emit({
-          type: 'sync-error',
-          action: 'kernel-init-sync',
-          id: profile.id,
-          message: '内核 init 指纹同步失败：' + error.message,
-        });
-      }
-    }
     if (!profile.advanced.allowSignin) args.push('--disable-sync');
     if (profile.privacy.webgpu === 'blocked') args.push('--disable-features=WebGPU');
     if (profile.advanced.blockImages) args.push('--blink-settings=imagesEnabled=false');
@@ -5393,13 +5385,19 @@ class BrowserEngine {
       if (existingBypass >= 0) args[existingBypass] = '--proxy-bypass-list=' + bypass;
       else args.push(`--proxy-bypass-list=${bypass}`);
     }
-    // Startup URLs: do NOT put the OpenBrowser start page (or first custom URL) on the
-    // CLI. The process would paint and run collectFingerprint before CDP inject.
-    // Spawn on about:blank, inject via CDP, then keepDefaultTab navigates to startUrl.
     if (!restoreSession) {
-      if (startUrl) args.push('about:blank');
-      else if (customStartUrls.length) args.push('about:blank');
-      for (const extra of customStartUrls.slice(1)) args.push(extra);
+      if (controlMode === 'standard') {
+        const urlsToOpen = customStartUrls.length ? customStartUrls : (startUrl ? [startUrl] : ['about:blank']);
+        for (const u of urlsToOpen) {
+          if (/^(?:https?:\/\/|about:blank$)/i.test(String(u || '').trim())) {
+            args.push(String(u).trim());
+          }
+        }
+      } else {
+        if (startUrl) args.push('about:blank');
+        else if (customStartUrls.length) args.push('about:blank');
+        for (const extra of customStartUrls.slice(1)) args.push(extra);
+      }
     }
     // Cross-platform process overhead reducers (safe for multi-profile fleets).
     // Applied for all envs — not only proxied ones — so Win/mac idle CPU stays low.
@@ -5429,61 +5427,22 @@ class BrowserEngine {
       // from either the base list or the fingerprint merge above.
       args = appendFlagValue(args, 'disable-features', disabledFeatures.join(','));
     }
-    // Per-env marker extension: software logo + environment number (1, 2, …)
-    const envNumber = normalizeEnvNumber(profile.number || profile.name || profile.id || '1');
-    let markerExtensionPath = null;
-    try {
-      markerExtensionPath = await prepareMarkerExtension({
-        profileId: profile.id,
-        envNumber,
-        userDataPath: this.app.getPath('userData'),
-        templateDir: path.join(__dirname, 'bundled-extension'),
-      });
-    } catch (error) {
-      this.emit({ type: 'sync-error', action: 'env-marker-icon', id: profile.id, message: error.message });
-    }
-
-    // --load-extension for assigned unpacked apps + env marker (Win/macOS)
-    const loadPaths = extensions.map((entry) => entry.path).filter((p) => p && fs.existsSync(p));
-    if (markerExtensionPath && fs.existsSync(markerExtensionPath) && !loadPaths.includes(markerExtensionPath)) {
-      loadPaths.push(markerExtensionPath);
-    }
+    // Standard mode with Chrome Stable does not use --load-extension or marker extensions.
+    const loadPaths = controlMode === 'advanced' && activeProvider.getCapabilities()?.unpackedExtensionsCli
+      ? extensions.map((entry) => entry.path).filter((p) => p && fs.existsSync(p))
+      : [];
     const finalArgs = loadPaths.length ? mergeLoadExtensionArgs(args, loadPaths) : args;
-    // Never put --accept-terms-and-conditions on the long-lived browser spawn.
-    // Wayfern treats that flag as a one-shot accept-and-exit command; pre-accept via
-    // ensureKernelReadyForLaunch() below, then launch without it so CDP can come up.
-    for (let i = finalArgs.length - 1; i >= 0; i -= 1) {
-      if (String(finalArgs[i]) === '--accept-terms-and-conditions') finalArgs.splice(i, 1);
-    }
 
-    // macOS + openbrowser-148 only: Dock wrapper so process shows logo-native+number.
-    // Non-148 Chromium has no OpenBrowser.bin layout; do not force a shell (would fail hard).
     let launchBinary = browser.path;
     startupResources.browser = browser;
     startupResources.launchBinary = launchBinary;
-    try {
-      if (process.platform === 'darwin' && isOpenBrowser148(browser)) {
-        const dockBin = await prepareMacDockWrapper({
-          profileId: profile.id,
-          envNumber,
-          userDataPath: this.app.getPath('userData'),
-          realBinary: browser.path,
-        });
-        if (dockBin && fs.existsSync(dockBin)) {
-          launchBinary = dockBin;
-          startupResources.launchBinary = launchBinary;
-        }
-      }
-    } catch (error) {
-      this.emit({ type: 'sync-error', action: 'env-dock-icon', id: profile.id, message: error.message });
-    }
 
     let child;
     let childExitState;
-    let connection;
-    let port;
+    let connection = null;
+    let port = null;
     try {
-      currentStage = 'spawn'; this.emitStartProgress(profile.id, 'spawn', 62, '正在启动浏览器进程…');
+      currentStage = 'spawn'; this.emitStartProgress(profile.id, 'spawn', 62, '正在校验并启动标准浏览器进程…');
       this.assertStartGenerationActive(profile.id, lifecycleGeneration);
       await ensureKernelReadyForLaunch(browser);
       this.assertStartGenerationActive(profile.id, lifecycleGeneration);
@@ -5492,52 +5451,18 @@ class BrowserEngine {
         finalArgs.push('--headless=new');
         if (!finalArgs.some((arg) => String(arg).split('=')[0] === '--disable-gpu')) finalArgs.push('--disable-gpu');
       }
-      const isRealTimezone = profile.privacy?.timezoneMode === 'real';
-      const userExplicitTz = extractTimezoneFromArgs(finalArgs);
-      const hasExplicitTzFlag = Boolean(userExplicitTz || finalArgs.some((arg) => /^--time-zone-for-testing(?:=|$)/i.test(String(arg))));
-
-      let effectiveTimezone = '';
-      if (hasExplicitTzFlag) {
-        // User explicitly specified --time-zone-for-testing; honor explicit flag priority and avoid duplicates.
-        if (isValidIanaTimezone(userExplicitTz)) {
-          effectiveTimezone = userExplicitTz;
-        }
-      } else if (!isRealTimezone) {
-        const resolvedTz = resolveProfileTimezone(profile, pageNetwork);
-        const candidateTz = String(
-          resolvedTz
-          || profile.exitTimezone
-          || pageNetwork?.timezone
-          || (profile.privacy?.timezoneMode === 'custom' ? profile.privacy.timezone : '')
-          || profile.privacy?.timezone
-          || fingerprint?.timezone
-          || ''
-        ).trim();
-
-        if (isValidIanaTimezone(candidateTz)) {
-          effectiveTimezone = candidateTz;
-          finalArgs.push(`--time-zone-for-testing=${effectiveTimezone}`);
-        }
-      }
-
-      // Synchronize process-level timezone for POSIX kernels and C++ ICU subsystems.
-      // On Windows, ICU reads the system registry rather than TZ, so passing
-      // --time-zone-for-testing on the command line ensures the Chromium C++ core boots in
-      // the persona timezone.
       const spawnEnv = { ...process.env };
-      if (effectiveTimezone && !isRealTimezone && process.platform !== 'win32') {
-        spawnEnv.TZ = effectiveTimezone;
-      }
-      child = spawn(launchBinary, finalArgs, {
-        detached: process.platform !== 'win32',
+      const launched = await activeProvider.launch({
+        executablePath: launchBinary,
+        args: finalArgs,
+        env: spawnEnv,
         windowsHide: headless,
         stdio: ['ignore', 'pipe', 'pipe'],
-        env: spawnEnv,
       });
+      child = launched.child;
+      launchBinary = launched.executablePath || launchBinary;
+      startupResources.launchBinary = launchBinary;
       startupResources.child = child;
-      // Register these listeners immediately after spawn. CDP setup can take
-      // several seconds, and an early browser exit must not be lost before the
-      // running item is assembled below.
       childExitState = { exited: false, code: null, signal: null, error: null };
       child.once('exit', (code, signal) => {
         childExitState.exited = true;
@@ -5552,6 +5477,7 @@ class BrowserEngine {
         browserProfileRoot: path.resolve(root),
         browserExecutable: launchBinary,
         browserStartedAt: new Date().toISOString(),
+        browserControlMode: controlMode,
       });
       if (!profileLock) {
         const error = new Error('Profile lock ownership changed while starting browser');
@@ -5566,10 +5492,21 @@ class BrowserEngine {
       child.stdout?.on('data', (chunk) => { startupDiagnostic.stdout = appendDiagnosticOutput(startupDiagnostic.stdout, chunk); });
       child.stderr?.on('data', (chunk) => { startupDiagnostic.stderr = appendDiagnosticOutput(startupDiagnostic.stderr, chunk); });
       child.on('error', (error) => { startupDiagnostic.spawnError = error.message; });
-      this.emitStartProgress(profile.id, 'cdp', 76, '正在等待调试端口…');
-      port = await this.waitForPort(root, 30000, child);
-      connection = await portConnection(port);
-      startupResources.connection = connection;
+      if (controlMode === 'advanced') {
+        this.emitStartProgress(profile.id, 'cdp', 76, '正在等待控制端口…');
+        port = await this.waitForPort(root, 30000, child);
+        connection = await portConnection(port);
+        startupResources.connection = connection;
+      } else {
+        // Standard mode: verify the spawned browser stayed alive briefly instead of opening CDP.
+        await new Promise((resolve) => setTimeout(resolve, 250));
+        if (childExitState.error) {
+          throw childExitState.error;
+        }
+        if (childExitState.exited && childExitState.code !== 0) {
+          throw new Error(`Browser exited immediately with code ${childExitState.code}`);
+        }
+      }
       this.assertStartGenerationActive(profile.id, lifecycleGeneration);
     } catch (error) {
       const diagnostic = child?._startupDiagnostic || { launchBinary, profileRoot: root };
@@ -5590,51 +5527,37 @@ class BrowserEngine {
       await this.cleanupStartupResources(startupResources);
       throw new Error(formatBrowserStartupError(error, child, diagnostic));
     }
-    if (profile.cookies && profile.advanced.saveCookies) { try { await this.importProfileCookies(connection, profile.cookies); } catch (error) { this.emit({ type: 'sync-error', action: 'import-cookies', id: profile.id, message: 'Cookie 导入失败：' + error.message }); } }
-    let reconciled;
-    try {
-      const managedPaths = [...this.extensions.values()].map((item) => item.path).filter(Boolean);
-      reconciled = await reconcileOnConnection(connection, extensions, managedPaths);
-      if (reconciled?.skipped) {
-        // Expected on openbrowser-148: not an error. Extensions still load via --load-extension.
-        this.emit({
-          type: 'status',
-          action: 'extensions-reconcile-skipped',
-          id: profile.id,
-          running: true,
-          message: '扩展已通过 --load-extension 加载（当前内核不支持 Extensions CDP 热装）',
-          reason: reconciled.reason || 'Extensions CDP unavailable',
-        });
-      }
-    } catch (error) {
-      // OpenBrowser 148 kernels may lack Extensions.* CDP — do not kill the browser.
-      const msg = String(error && error.message || error || '');
-      if (/not available|unknown method|was not found|not found|unsupported/i.test(msg)) {
-        reconciled = { installed: extensions, extensions: [], skipped: true, reason: msg };
-        this.emit({
-          type: 'status',
-          action: 'extensions-reconcile-skipped',
-          id: profile.id,
-          running: true,
-          message: '扩展已通过 --load-extension 加载（当前内核不支持 Extensions CDP 热装）',
-          reason: msg,
-        });
-      } else {
-        await this.cleanupStartupResources(startupResources);
-        throw error;
+    let reconciled = { installed: [], extensions: [], skipped: controlMode === 'standard' };
+    if (controlMode === 'advanced' && connection) {
+      if (profile.cookies && profile.advanced.saveCookies) { try { await this.importProfileCookies(connection, profile.cookies); } catch (error) { this.emit({ type: 'sync-error', action: 'import-cookies', id: profile.id, message: 'Cookie 导入失败：' + error.message }); } }
+      try {
+        const managedPaths = [...this.extensions.values()].map((item) => item.path).filter(Boolean);
+        reconciled = await reconcileOnConnection(connection, extensions, managedPaths);
+      } catch (error) {
+        const msg = String(error && error.message || error || '');
+        if (/not available|unknown method|was not found|not found|unsupported/i.test(msg)) {
+          reconciled = { installed: extensions, extensions: [], skipped: true, reason: msg };
+        } else {
+          await this.cleanupStartupResources(startupResources);
+          throw error;
+        }
       }
     }
-    const markerProcess = this.startNativeProfileMarker(child.pid, envNumber);
+    const markerProcess = null;
     item = {
       child, cdpConnection: connection, proxyForwarder, markerProcess, profileLock,
       pid: child.pid, browser, root, profile, port,
+      controlMode,
+      provider: activeProvider,
       launchBinary,
+      processCreationTimeMs: null,
+      _procMetaPromise: null,
       startedAt: new Date().toISOString(),
       extensions: extensions.map((entry) => entry.id),
-      loadedExtensions: reconciled.extensions,
-      fingerprint,
-      kernelWindowName: kernelWindowName || null,
-      nativeKernelFingerprint: isOpenBrowser148(browser),
+      loadedExtensions: reconciled.extensions || [],
+      fingerprint: null,
+      kernelWindowName: null,
+      nativeKernelFingerprint: false,
       childExitState: childExitState || { exited: isChildExited(child), code: child.exitCode, signal: child.signalCode, error: null },
       lifecycleGeneration,
       cleanupState: 'active',
@@ -5647,6 +5570,14 @@ class BrowserEngine {
     };
     this.running.set(profile.id, item);
     liveItem = item;
+    item._procMetaPromise = inspectProcessMetadataAsync(child.pid)
+      .then((meta) => {
+        if (meta && meta.ok && meta.creationTimeMs) {
+          item.processCreationTimeMs = meta.creationTimeMs;
+        }
+        return meta;
+      })
+      .catch(() => null);
     this.assertStartGenerationActive(profile.id, lifecycleGeneration);
 
     const handleChildExit = (code, signal) => {
@@ -5679,219 +5610,27 @@ class BrowserEngine {
       item.childExitState = { ...(item.childExitState || {}), error };
       handleChildError(error);
     });
-    // The process may have exited during CDP/bootstrap setup, before the item
-    // listeners above were installed. Replay that state exactly once.
     if (item.childExitState?.exited) {
       queueMicrotask(() => handleChildExit(item.childExitState.code, item.childExitState.signal));
     } else if (item.childExitState?.error) {
       queueMicrotask(() => handleChildError(item.childExitState.error));
     }
-    item.startupExtensionGuard = this.suppressStartupExtensionPages(connection, reconciled.installed).catch((error) => this.emit({ type: 'sync-error', action: 'startup-extension-pages', id: profile.id, message: error.message }));
-    try {
-      item.startUrl = startUrl;
-      item.fpAppliedTargets = new Set();
-      // Fingerprint inject BEFORE keepDefaultTab/start-page navigation so the welcome
-      // page's collectFingerprint() sees spoofed navigator/WebGL (not the host GPU).
-      // openbrowser-148: pixel noise may be native; JS still spoofs WebGL meta strings.
-      const injectFp = item.nativeKernelFingerprint
-        ? fingerprintForNativeKernelInject(fingerprint)
-        : (runtimeFingerprint || fingerprint);
-      await fpLog('start.inject-plan', {
-        profileId: profile.id,
-        port: item.port,
-        launchBinary: item.launchBinary || launchBinary || browser.path,
-        startUrl: startUrl || null,
-        nativeKernel: Boolean(item.nativeKernelFingerprint),
-        fullFp: summarizeFp(fingerprint),
-        injectFp: summarizeFp(injectFp),
-        logFile: fingerprintLogPath(),
-      });
-      currentStage = 'inject'; this.emitStartProgress(profile.id, 'inject', 88, '正在注入指纹与运行时…');
-      let injectSucceeded = false;
-      let injectError = null;
-
-      // Fail-closed pre-inject with bounded retries (2 retries, total 3 attempts)
-      for (let attempt = 1; attempt <= 3; attempt += 1) {
-        try {
-          item.fingerprint = await this.applyRuntimeSettings(item.port, profile, injectFp, {
-            appliedTargetIds: item.fpAppliedTargets,
-            appliedFingerprintHash: item.fpAppliedHash,
-            trackOn: item,
-            phase: 'pre-startpage',
-          }) || fingerprint;
-          injectSucceeded = true;
-          injectError = null;
-          break;
-        } catch (err) {
-          injectError = err;
-          await fpLog('start.pre-inject-fail-attempt', {
-            profileId: profile.id,
-            attempt,
-            error: String(err?.message || err),
-          });
-          if (attempt < 3) {
-            await new Promise((resolve) => setTimeout(resolve, 120));
-          }
-        }
-      }
-
-      if (!injectSucceeded) {
-        item.fingerprint = fingerprint;
-        await fpLog('start.pre-inject-fail', {
-          profileId: profile.id,
-          error: String(injectError?.message || injectError),
-        });
-      }
-
-      // Keep reported modes as profile intent (not the stripped inject payload)
-      if (item.nativeKernelFingerprint && fingerprint) {
-        item.fingerprint = {
-          ...(item.fingerprint || fingerprint),
-          canvas: fingerprint.canvas,
-          webgl: fingerprint.webgl,
-          audio: fingerprint.audio,
-          clientRects: fingerprint.clientRects,
-          userAgent: fingerprint.userAgent,
-          platform: fingerprint.platform,
-          hardwareConcurrency: fingerprint.hardwareConcurrency,
-          deviceMemory: fingerprint.deviceMemory,
-        };
-      }
-
-      // Worker fingerprint injection with bounded retries
-      let workerSucceeded = false;
-      let workerError = null;
-      for (let attempt = 1; attempt <= 3; attempt += 1) {
-        try {
-          await this.startWorkerFingerprintInjection(item, injectFp);
-          workerSucceeded = true;
-          workerError = null;
-          break;
-        } catch (err) {
-          workerError = err;
-          if (attempt < 3) {
-            await new Promise((resolve) => setTimeout(resolve, 100));
-          }
-        }
-      }
-
-      if (!workerSucceeded) {
-        item.workerFingerprintError = workerError?.message || String(workerError);
-        await fpLog('worker.inject-fail', { profileId: profile.id, error: String(workerError?.message || workerError) });
-        this.emit({ type: 'worker-fingerprint-injection-failed', id: profile.id, message: workerError?.message || String(workerError) });
-      }
-
-      injectionFailed = !injectSucceeded || !workerSucceeded;
-
-      if (injectionFailed) {
-        const failureDetails = [
-          !injectSucceeded ? ('Pre-inject 失败: ' + (injectError?.message || injectError || '未知错误')) : '',
-          !workerSucceeded ? ('Worker inject 失败: ' + (workerError?.message || workerError || '未知错误')) : '',
-        ].filter(Boolean).join('; ');
-
-        this.emit({
-          type: 'fingerprint-injection-failed',
-          id: profile.id,
-          message: failureDetails,
-          blocked: true,
-        });
-
-        // Fail-Closed: DO NOT navigate to target site or startUrl.
-        // Navigate to a safe local error page to prevent real fingerprint exposure.
-        const safeErrorHtml = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>指纹注入失败 - 启动已阻断</title><style>body{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:40px;background:#18181b;color:#f4f4f5;}h1{color:#ef4444;font-size:22px;margin-top:0;}.card{background:#27272a;border:1px solid #3f3f46;border-radius:8px;padding:24px;max-width:620px;margin:40px auto;box-shadow:0 4px 6px -1px rgba(0,0,0,.3);}.desc{color:#a1a1aa;font-size:14px;line-height:1.6;}.err{background:#09090b;padding:12px;border-radius:6px;font-family:monospace;font-size:13px;color:#f87171;word-break:break-all;white-space:pre-wrap;margin:16px 0;}.hint{font-size:13px;color:#71717a;}</style></head><body><div class="card"><h1>⚠️ 指纹防护注入未就绪</h1><p class="desc">为避免原生环境及真实指纹泄露至目标站点，系统已触发 Fail-Closed 安全屏障，中止访问目标地址。</p><div class="err">` + String(failureDetails).replace(/[<>&"]/g, (c) => ({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;'}[c])) + `</div><p class="hint">请关闭该浏览器窗口，检查内核状态或代理配置后重试。</p></div></body></html>`;
-        const safeErrorUrl = `data:text/html;charset=utf-8,${encodeURIComponent(safeErrorHtml)}`;
-        await fpLog('start.navigate-barrier-errorpage', { profileId: profile.id, failureDetails });
-        try {
-          await this.keepDefaultTab(item.port, safeErrorUrl);
-        } catch (navError) {
-          await fpLog('start.navigate-barrier-fail', { profileId: profile.id, error: String(navError.message || navError) });
-        }
-      } else {
-        // Fail-Closed: Verify actual delivered fingerprint via CDP probe before target navigation
-        currentStage = 'verify'; this.emitStartProgress(profile.id, 'verify', 92, '正在校验指纹交付…');
-        let deliveryResult = { ok: true, blocked: false, mismatches: [], warnings: [] };
-        try {
-          deliveryResult = await this.verifyStartupFingerprintDelivery(item, profile, item.fingerprint || fingerprint);
-        } catch (verifyError) {
-          await fpLog('start.delivery-verify-exception', {
-            profileId: profile.id,
-            error: String(verifyError?.message || verifyError),
-          });
-        }
-
-        if (!deliveryResult.ok && deliveryResult.blocked) {
-          const mismatchMessages = (deliveryResult.mismatches || []).map((m) => typeof m === 'object' ? (m.message || JSON.stringify(m)) : String(m));
-          const failureDetails = mismatchMessages.join('\n');
-          item.fingerprintVerificationError = deliveryResult.message || failureDetails;
-          item.verificationBlocked = true;
-
-          this.emit({
-            type: 'fingerprint-verification-failed',
-            id: profile.id,
-            blocked: true,
-            mismatches: deliveryResult.mismatches,
-            message: deliveryResult.message || ('指纹交付校验失败: ' + mismatchMessages.join('; ')),
-          });
-
-          // Fail-Closed: DO NOT navigate to target site or startUrl.
-          // Navigate to a safe local error page to prevent real fingerprint exposure.
-          const safeErrorHtml = `<!DOCTYPE html><html><head><meta charset="utf-8"><title>指纹校验失败 - 启动已阻断</title><style>body{font-family:system-ui,-apple-system,sans-serif;margin:0;padding:40px;background:#18181b;color:#f4f4f5;}h1{color:#ef4444;font-size:22px;margin-top:0;}.card{background:#27272a;border:1px solid #3f3f46;border-radius:8px;padding:24px;max-width:620px;margin:40px auto;box-shadow:0 4px 6px -1px rgba(0,0,0,.3);}.desc{color:#a1a1aa;font-size:14px;line-height:1.6;}.err{background:#09090b;padding:12px;border-radius:6px;font-family:monospace;font-size:13px;color:#f87171;word-break:break-all;white-space:pre-wrap;margin:16px 0;}.hint{font-size:13px;color:#71717a;}</style></head><body><div class="card"><h1>⚠️ 指纹未按配置交付</h1><p class="desc">为避免原生环境及真实指纹泄露至目标站点，系统检测到实际交付指纹与配置存在直接矛盾，已触发 Fail-Closed 安全屏障，阻止访问目标站点。</p><div class="err">` + String(failureDetails).replace(/[<>&"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' }[c])) + `</div><p class="hint">指纹未按配置交付，已阻止访问目标站点。请检查内核兼容性或环境指纹配置后重试。</p></div></body></html>`;
-          const safeErrorUrl = `data:text/html;charset=utf-8,${encodeURIComponent(safeErrorHtml)}`;
-          await fpLog('start.navigate-verification-barrier-errorpage', { profileId: profile.id, failureDetails });
-          try {
-            await this.keepDefaultTab(item.port, safeErrorUrl);
-          } catch (navError) {
-            await fpLog('start.navigate-verification-barrier-fail', { profileId: profile.id, error: String(navError.message || navError) });
-          }
-        } else if (!restoreSession && startUrl) {
-          await fpLog('start.navigate-startpage', { profileId: profile.id, startUrl });
-          try {
-            await this.keepDefaultTab(item.port, startUrl);
-          } catch (navError) {
-            await fpLog('start.navigate-fail', { profileId: profile.id, error: String(navError.message || navError) });
-          }
-          try {
-            await this.ensureStartPageFingerprint(item, profile, injectFp, startUrl);
-          } catch (reInjectError) {
-            await fpLog('start.reinject-fail', { profileId: profile.id, error: String(reInjectError.message || reInjectError) });
-            this.emit({
-              type: 'fingerprint-injection-failed',
-              id: profile.id,
-              message: 'start-page re-inject: ' + reInjectError.message,
-            });
-          }
-        }
-      }
-      // Brand window title as 环境 N (not generic Chrome)
-      await this.applyEnvWindowTitle(item.port, profile).catch(() => {});
-      await fpLog('start.done', {
-        profileId: profile.id,
-        port: item.port,
-        reported: summarizeFp(item.fingerprint),
-      });
-    } catch (error) {
-      if (item) item.cdpError = error.message;
-      await fpLog('start.fail', { profileId: profile.id, error: String(error.message || error) });
-      // Last chance: still try to open start page so UI is not stuck on about:blank.
-      if (item && !restoreSession && startUrl && item.port && !item.verificationBlocked && !injectionFailed) {
+    if (controlMode === 'advanced' && connection) {
+      item.startupExtensionGuard = this.suppressStartupExtensionPages(connection, reconciled.installed || []).catch((error) => this.emit({ type: 'sync-error', action: 'startup-extension-pages', id: profile.id, message: error.message }));
+      if (!restoreSession && startUrl) {
         try {
           await this.keepDefaultTab(item.port, startUrl);
-          await fpLog('start.navigate-after-fail', { profileId: profile.id, startUrl });
         } catch (_) {}
       }
+      await this.applyEnvWindowTitle(item.port, profile).catch(() => {});
     }
     this.assertStartGenerationActive(profile.id, lifecycleGeneration);
     if (this.running.get(profile.id) !== item || item.cleanedUp || item.stopping) {
       throw new Error(item.cdpError || '浏览器在启动过程中异常退出');
     }
-    // Detect user closing browser with X (process may stay alive; CDP/pages are source of truth)
     this.startRunningWatch(item);
-    if (item.verificationBlocked) {
-      currentStage = 'blocked'; this.emitStartProgress(profile.id, 'blocked', 100, '指纹校验失败，已阻止访问目标站点');
-    } else {
-      currentStage = 'ready'; this.emitStartProgress(profile.id, 'ready', 100, '启动完成');
-    }
-    this.emit({ type: 'status', id: profile.id, running: true, blocked: Boolean(item.verificationBlocked), ...this.publicRunning(profile.id) });
+    currentStage = 'ready'; this.emitStartProgress(profile.id, 'ready', 100, '启动完成');
+    this.emit({ type: 'status', id: profile.id, running: true, blocked: false, ...this.publicRunning(profile.id) });
     return this.publicRunning(profile.id);
     } catch (error) {
       // Release anything acquired before the env became live. The inner spawn/extension
@@ -6105,21 +5844,38 @@ class BrowserEngine {
     }
     let graceful = !item.child || isChildExited(item.child);
     if (!graceful && item.child) {
-      // Prefer Browser.close so window-X / empty-window auto-stop fully quits Chromium helpers
-      try {
-        await Promise.race([
-          (async () => {
-            try {
-              await item.cdpConnection?.command?.('Browser.close', {}, { timeout: 5000 });
-            } catch (_) {
-              const ws = await cdp.browserSocket(item.port).catch(() => null);
-              if (ws) await cdp.call(ws, 'Browser.close', {}, 4000).catch(() => {});
-            }
-          })(),
-          new Promise((resolve) => setTimeout(resolve, 1800)),
-        ]);
-      } catch (_) {}
-      graceful = await this.waitForChildExit(item.child, 6500);
+      if (item._procMetaPromise && !item.processCreationTimeMs) {
+        await Promise.race([item._procMetaPromise, new Promise((resolve) => setTimeout(resolve, 4000))]).catch(() => {});
+      }
+      if (item.controlMode === 'standard' || !item.cdpConnection) {
+        if (item.provider && typeof item.provider.stop === 'function') {
+          const stopped = await item.provider.stop({
+            child: item.child,
+            pid: item.pid,
+            root: item.root,
+            executablePath: item.launchBinary,
+            profileId: safe,
+            creationTimeMs: item.processCreationTimeMs || null,
+          }).catch(() => ({ stopped: false, graceful: false }));
+          graceful = Boolean(stopped?.graceful || isChildExited(item.child));
+        }
+      } else {
+        // Prefer Browser.close so window-X / empty-window auto-stop fully quits Chromium helpers
+        try {
+          await Promise.race([
+            (async () => {
+              try {
+                await item.cdpConnection?.command?.('Browser.close', {}, { timeout: 5000 });
+              } catch (_) {
+                const ws = await cdp.browserSocket(item.port).catch(() => null);
+                if (ws) await cdp.call(ws, 'Browser.close', {}, 4000).catch(() => {});
+              }
+            })(),
+            new Promise((resolve) => setTimeout(resolve, 1800)),
+          ]);
+        } catch (_) {}
+        graceful = await this.waitForChildExit(item.child, 6500);
+      }
     }
     const cleanupResult = await this.cleanupRunningItem(safe, item, {
       reason: 'stop',

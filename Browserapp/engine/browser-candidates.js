@@ -57,13 +57,17 @@ function lifecycleTimeout(promise, timeoutMs, message) {
 }
 
 function managedBrowserKillOptions(itemOrBrowser, root, launchBinary = null) {
-  const browserPath = itemOrBrowser?.browser?.path || itemOrBrowser?.path || itemOrBrowser || null;
+  const browserPath = itemOrBrowser?.browser?.path || itemOrBrowser?.path || (typeof itemOrBrowser === 'string' ? itemOrBrowser : null);
   const launch = launchBinary || itemOrBrowser?.launchBinary || null;
-  const executables = [launch, browserPath, "OpenBrowser.bin", "OpenBrowser"].filter(Boolean);
+  const executables = [launch, browserPath].filter(Boolean);
   return {
     force: true,
     expectedExecutables: [...new Set(executables.map((v) => String(v)))],
     expectedUserDataDir: root || itemOrBrowser?.root || null,
+    expectedProfileId: itemOrBrowser?.profile?.id || itemOrBrowser?.id || null,
+    expectedCreationTimeMs: itemOrBrowser?.processCreationTimeMs || null,
+    requireCreationTime: Boolean(itemOrBrowser?.processCreationTimeMs),
+    requireUserDataDir: Boolean(root || itemOrBrowser?.root),
   };
 }
 

@@ -7,6 +7,7 @@
   "private": true,
   "scripts": {
     "start": "node scripts/run-app.js",
+    "selftest:phase1": "node automation/phase1-standard-browser-selftest.js",
     "selftest": "node environment-audit-selftest.js",
     "selftest:automation": "node automation/automation-selftest.js",
     "selftest:protocol": "node automation/protocol/protocol-selftest.js",
