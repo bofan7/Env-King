@@ -11,12 +11,12 @@
 
 | 阶段 | 核心产出 | 关键文件 |
 |---|---|---|
-| Phase 0 | 上游内核调用链与依赖审计 | [kernel-audit.md](file:///c:/Users/32770/Desktop/Env_king/docs/kernel-audit.md) |
-| Phase 1 | `BrowserProvider` 抽象、`ChromeStableProvider`、真实隔离与标准模式闭环 | [browser-provider.js](file:///c:/Users/32770/Desktop/Env_king/Browserapp/browser-providers/browser-provider.js), [chrome-stable-provider.js](file:///c:/Users/32770/Desktop/Env_king/Browserapp/browser-providers/chrome-stable-provider.js), [binary-verification.js](file:///c:/Users/32770/Desktop/Env_king/Browserapp/browser-providers/binary-verification.js) |
-| Phase 2 | 彻底清除 Wayfern/148/5,237 个 LFS 存根、`WinInspect` 供应链保护、退出根治、零外连、无内核打包 | [WinInspect.cs](file:///c:/Users/32770/Desktop/Env_king/Browserapp/native/WinInspect.cs), [win-inspect-client.js](file:///c:/Users/32770/Desktop/Env_king/Browserapp/native/win-inspect-client.js), [network-audit.md](file:///c:/Users/32770/Desktop/Env_king/docs/network-audit.md), [phase2-report.md](file:///c:/Users/32770/Desktop/Env_king/docs/phase2-report.md) |
-| Phase 3 | 多内核严格选择（Chrome Stable / CFT / Chromium）、更新策略、账号冲突阻止与 OAuth 脱敏、磁盘占用与清理 | [browser-update-policy.js](file:///c:/Users/32770/Desktop/Env_king/Browserapp/browser-providers/browser-update-policy.js), [browser-kernel.js](file:///c:/Users/32770/Desktop/Env_king/Browserapp/automation/browser-kernel.js), [account-manager.js](file:///c:/Users/32770/Desktop/Env_king/Browserapp/engine/account-manager.js), [engine.js](file:///c:/Users/32770/Desktop/Env_king/Browserapp/engine.js) |
-| Phase 4 | 只读隐私诊断中心（本地 Web API + 目录锁 + DNS/WebRTC）、旧版安全迁移与回滚、CSP 与离线 CSS 字体 | [browser-information.js](file:///c:/Users/32770/Desktop/Env_king/Browserapp/diagnostics/browser-information.js), [storage-isolation.js](file:///c:/Users/32770/Desktop/Env_king/Browserapp/diagnostics/storage-isolation.js), [network-diagnostics.js](file:///c:/Users/32770/Desktop/Env_king/Browserapp/diagnostics/network-diagnostics.js), [permission-audit.js](file:///c:/Users/32770/Desktop/Env_king/Browserapp/diagnostics/permission-audit.js), [legacy-migration.js](file:///c:/Users/32770/Desktop/Env_king/Browserapp/automation/legacy-migration.js) |
-| Phase 5 | 默认暗色桌面控制台 UI（新增账号管理/内核管理/隐私检测视图）、CycloneDX 1.5 SBOM、便携包及全套回归基准 | [index.html](file:///c:/Users/32770/Desktop/Env_king/Browserapp/index.html), [ui-accounts.js](file:///c:/Users/32770/Desktop/Env_king/Browserapp/ui/ui-accounts.js), [ui-diagnostics.js](file:///c:/Users/32770/Desktop/Env_king/Browserapp/ui/ui-diagnostics.js), [sbom.json](file:///c:/Users/32770/Desktop/Env_king/docs/sbom.json), [migration-guide.md](file:///c:/Users/32770/Desktop/Env_king/docs/migration-guide.md) |
+| Phase 0 | 上游内核调用链与依赖审计 | [kernel-audit.md](../docs/kernel-audit.md) |
+| Phase 1 | `BrowserProvider` 抽象、`ChromeStableProvider`、真实隔离与标准模式闭环 | [browser-provider.js](../Browserapp/browser-providers/browser-provider.js), [chrome-stable-provider.js](../Browserapp/browser-providers/chrome-stable-provider.js), [binary-verification.js](../Browserapp/browser-providers/binary-verification.js) |
+| Phase 2 | 彻底清除 Wayfern/148/5,237 个 LFS 存根、`WinInspect` 供应链保护、退出根治、零外连、无内核打包 | [WinInspect.cs](../Browserapp/native/WinInspect.cs), [win-inspect-client.js](../Browserapp/native/win-inspect-client.js), [network-audit.md](../docs/network-audit.md), [phase2-report.md](../docs/phase2-report.md) |
+| Phase 3 | 多内核严格选择（Chrome Stable / CFT / Chromium）、更新策略、账号冲突阻止与 OAuth 脱敏、磁盘占用与清理 | [browser-update-policy.js](../Browserapp/browser-providers/browser-update-policy.js), [browser-kernel.js](../Browserapp/automation/browser-kernel.js), [account-manager.js](../Browserapp/engine/account-manager.js), [engine.js](../Browserapp/engine.js) |
+| Phase 4 | 只读隐私诊断中心（本地 Web API + 目录锁 + DNS/WebRTC）、旧版安全迁移与回滚、CSP 与离线 CSS 字体 | [browser-information.js](../Browserapp/diagnostics/browser-information.js), [storage-isolation.js](../Browserapp/diagnostics/storage-isolation.js), [network-diagnostics.js](../Browserapp/diagnostics/network-diagnostics.js), [permission-audit.js](../Browserapp/diagnostics/permission-audit.js), [legacy-migration.js](../Browserapp/automation/legacy-migration.js) |
+| Phase 5 | 默认暗色桌面控制台 UI（新增账号管理/内核管理/隐私检测视图）、CycloneDX 1.5 SBOM、便携包及全套回归基准 | [index.html](../Browserapp/index.html), [ui-accounts.js](../Browserapp/ui/ui-accounts.js), [ui-diagnostics.js](../Browserapp/ui/ui-diagnostics.js), [sbom.json](../docs/sbom.json), [migration-guide.md](../docs/migration-guide.md) |
 
 ---
 
@@ -25,8 +25,8 @@
 | 能力 / 特性 | Google Chrome Stable | Chrome for Testing | Chromium | 架构说明 |
 |---|---|---|---|---|
 | 独立 `--user-data-dir` 隔离 | ✅ 已实测 | ✅ 提供者已支持 | ✅ 提供者已支持 | 每个环境独立目录与 `.openbrowser-instance.lock` |
-| Authenticode / 来源校验 | ✅ `official-signature-verified` | ✅ `official-signature-verified` / SHA-256 | ✅ `official-source-verified` / `user-built` | 启动前执行 [binary-verification.js](file:///c:/Users/32770/Desktop/Env_king/Browserapp/browser-providers/binary-verification.js) |
-| 官方安全自动更新 | ✅ OS 托管 | ❌ 固定版本 | ❌ 自行管理 | [browser-update-policy.js](file:///c:/Users/32770/Desktop/Env_king/Browserapp/browser-providers/browser-update-policy.js) 声明；默认不主动联网 |
+| Authenticode / 来源校验 | ✅ `official-signature-verified` | ✅ `official-signature-verified` / SHA-256 | ✅ `official-source-verified` / `user-built` | 启动前执行 [binary-verification.js](../Browserapp/browser-providers/binary-verification.js) |
+| 官方安全自动更新 | ✅ OS 托管 | ❌ 固定版本 | ❌ 自行管理 | [browser-update-policy.js](../Browserapp/browser-providers/browser-update-policy.js) 声明；默认不主动联网 |
 | 命令行 `--load-extension` | ❌ 受限于 Chrome 137+ 策略 | ✅ 声明支持 | ✅ 声明支持 | Chrome Stable 分配本地扩展时发出 `extension-capability-warning` |
 | 定制硬件/Canvas/WebGL 欺骗 | ❌ 已彻底移除 | ❌ 已彻底移除 | ❌ 已彻底移除 | 改为只读隐私诊断页面（真实读取不伪造） |
 | 第三方定制内核 (Wayfern/148) | ❌ 阻断 | ❌ 阻断 | ❌ 阻断 | 发现/配置/迁移/打包全链路硬阻断 |
@@ -35,7 +35,7 @@
 
 ## 三、全量自动化测试结果（最终编辑后实测）
 
-原始结果文件：[phase5-test-results.json](file:///c:/Users/32770/Desktop/Env_king/reports/phase5-test-results.json)
+原始结果文件：[phase5-test-results.json](../reports/phase5-test-results.json)
 
 | 套件 | 结果 | 耗时 | 实测摘要 / 证据等级 |
 |---|---|---:|---|
@@ -65,7 +65,7 @@
 
 ## 四、性能基准对比（3 轮中位数）
 
-原始数据：[phase5-perf-results.json](file:///c:/Users/32770/Desktop/Env_king/reports/phase5-perf-results.json)
+原始数据：[phase5-perf-results.json](../reports/phase5-perf-results.json)
 
 | 场景 | 启动耗时 | 退出耗时 | 进程数 | Private Commit (MB) | Working Set (MB) | 退出后 800ms / 3s / 10s 残留 |
 |---|---:|---:|---:|---:|---:|---|
@@ -80,14 +80,14 @@
 ## 五、供应链与软件物料清单
 
 - **便携可执行分发**：`Browserapp/dist/EnvKing-Windows-x86_64-standard`（启动入口 `START.cmd` → `runtime/EnvKing.exe`，共 717 个文件，零第三方浏览器内核）
-- **CycloneDX 1.5 清单**：[sbom.json](file:///c:/Users/32770/Desktop/Env_king/docs/sbom.json)（34 个组件，含 `Env King` MIT、`WinInspect` 自源码编译清单及各依赖许可证）
-- **第三方许可声明**：[THIRD-PARTY-NOTICES.md](file:///c:/Users/32770/Desktop/Env_king/Browserapp/THIRD-PARTY-NOTICES.md)
+- **CycloneDX 1.5 清单**：[sbom.json](../docs/sbom.json)（34 个组件，含 `Env King` MIT、`WinInspect` 自源码编译清单及各依赖许可证）
+- **第三方许可声明**：[THIRD-PARTY-NOTICES.md](../Browserapp/THIRD-PARTY-NOTICES.md)
 
 ---
 
 ## 六、如实说明的限制与未在本机覆盖项
 
 1. **Chrome for Testing 与独立 Chromium 二进制实测**：本机仅预装官方 `Google Chrome Stable 159.0.8154.113`。`ChromeTestingProvider`、`ChromiumProvider`、`browser-update-policy.js` 与 `BrowserKernelManager` 均已通过提供者接口契约、严格不回退与签名/哈希阻断验证，但未在宿主机上实际下载或运行第三方预编的 CFT / Chromium 压缩包（遵守不擅自拉取外部二进制的约束）。
-2. **NSIS 单文件安装包装器 (`makensis`)**：宿主机 PATH 未安装 NSIS (`makensis`)，故打包步骤生成了完整的免安装便携目录 `Browserapp/dist/EnvKing-Windows-x86_64-standard` 并通过 `runtime/EnvKing.exe` 真实启动与无 Wayfern 扫描；GitHub Actions ([build-installers.yml](file:///c:/Users/32770/Desktop/Env_king/.github/workflows/build-installers.yml)) 已配置无 Wayfern 的正式打包流水线。
+2. **NSIS 单文件安装包装器 (`makensis`)**：宿主机 PATH 未安装 NSIS (`makensis`)，故打包步骤生成了完整的免安装便携目录 `Browserapp/dist/EnvKing-Windows-x86_64-standard` 并通过 `runtime/EnvKing.exe` 真实启动与无 Wayfern 扫描；GitHub Actions ([build-installers.yml](../.github/workflows/build-installers.yml)) 已配置无 Wayfern 的正式打包流水线。
 3. **可选 Rust 原生辅助模块 (`rust-core`)**：宿主机未安装 MSVC `link.exe`，应用按设计以纯 Node.js + `WinInspect`（.NET `csc.exe` 源码编译，SHA-256 校验）安全运行。
 4. **公网出口 IP 真实联网测试**：依据隐私默认策略，默认诊断与启动流程禁用自动公网 IP 查询（实测确认 `outbound=0`）；外部 IP 端点仅作为按需可选项提供。

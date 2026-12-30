@@ -33,7 +33,7 @@ const ELECTRON_EXE = path.resolve(__dirname, '..', 'node_modules', 'desktop-shel
 const APP_ROOT = path.resolve(__dirname, '..');
 const SCREENSHOT_DIR = path.resolve(
   process.env.ENV_KING_SCREENSHOT_DIR
-    || 'C:\\Users\\32770\\.gemini\\antigravity\\brain\\0bab594f-03d2-4642-b127-3adbd114b66a\\scratch'
+    || path.join(os.tmpdir(), 'envking-gui-e2e-shots')
 );
 
 function winInspectExe() {

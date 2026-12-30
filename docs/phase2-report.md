@@ -14,19 +14,19 @@
 | 3 | 修复 T13 空对照问题 | ✅ 完成 | `selftest:phase1` 启动独立非托管临时 Chrome 对照实例并全程确认其存活（`controlPid` 验真） |
 | 4 | 定位并修复退出超时与残留 | ✅ 完成 | 修复 `WinInspect` 只向可见主窗口发 `WM_CLOSE` + `--kill-verified-batch` 消除子进程风暴；Scenario E 退出耗时由 **28–37s** 降至 **3.98s (`quitBrowserStopMs`) / 4.87s (`exitDurationMs`)**，**3/3 轮零强制强杀、零残留** |
 | 5 | 彻底移除第三方定制内核 | ✅ 完成 | `git rm` 移除 `Browserapp/kernels/` 下 5,237 条 LFS 存根、移除 `install-kernel-macx86.sh` / `wayfern-launch-selftest.js`，清理 `.gitattributes`、`prepare-bundled-kernel.js`、`package-portable.js`、`kernel-track.mjs`、`.github/workflows/build-installers.yml` |
-| 6 | 审计管理器实际网络行为 | ✅ 完成 | 修复 `engine.js` 直连启动不再自动调用 `lookupDirectCountry()`；输出 [network-audit.md](file:///c:/Users/32770/Desktop/Env_king/docs/network-audit.md)；T19b 扩展至冷启动+建改启停全周期 `outbound=0, listeningPorts=0` |
+| 6 | 审计管理器实际网络行为 | ✅ 完成 | 修复 `engine.js` 直连启动不再自动调用 `lookupDirectCountry()`；输出 [network-audit.md](../docs/network-audit.md)；T19b 扩展至冷启动+建改启停全周期 `outbound=0, listeningPorts=0` |
 | 7 | 清理旧指纹伪造 UI 与控件 | ✅ 完成 | 清理 `index.html`、`ui/ui-kernel.js`、`environment-audit.js`、`renderer.js` 中旧版内核下载/回退及硬件指纹伪造控件，真实展示 `Google Chrome` 与内核校验状态 |
 | 8 | 启动性能优化 | ✅ 完成 | `binary-verification.js` 对完全相同的 `(realPath, size, mtimeMs)` 在 300s 内安全复用验签/哈希缓存（每次仍强制 `lstat`/`realpath` 防篡改）；单实例启动由 **8.11s** 降至 **1.61s**，双实例降至 **4.71s** |
-| 9 | `WinInspect` 供应链保护 | ✅ 完成 | [build-win-inspect.js](file:///c:/Users/32770/Desktop/Env_king/Browserapp/scripts/build-win-inspect.js) 从源码编译并生成 [win-inspect-manifest.json](file:///c:/Users/32770/Desktop/Env_king/Browserapp/native/win-inspect-manifest.json)；运行前强制核验源码与 EXE SHA-256；T25 验证篡改与缺失均 fail-closed |
+| 9 | `WinInspect` 供应链保护 | ✅ 完成 | [build-win-inspect.js](../Browserapp/scripts/build-win-inspect.js) 从源码编译并生成 [win-inspect-manifest.json](../Browserapp/native/win-inspect-manifest.json)；运行前强制核验源码与 EXE SHA-256；T25 验证篡改与缺失均 fail-closed |
 | 10 | 修复现有回归测试 | ✅ 区分处理 | 修复 `sqlite-store-selftest.js` WAL 句柄未关闭 `EPERM`（全部通过）；`credential-encryption-selftest.js` 功能 1–83 全部通过，保留 `#84 < 500ms` 阈值不放宽（空载中位 `142ms` 通过；重顺序负载下受主机调度影响中位 `1361ms` 未通过，详见第 4 节） |
-| 11 | 无第三方内核构建与 SBOM | ✅ 完成 | 生成 `dist/EnvKing-Windows-x86_64-standard`（710 文件，0 Wayfern/148 资产，冒烟冷启 `interactive=true, exitCode=0`）及 CycloneDX 1.5 [sbom.json](file:///c:/Users/32770/Desktop/Env_king/docs/sbom.json)（34 组件） |
+| 11 | 无第三方内核构建与 SBOM | ✅ 完成 | 生成 `dist/EnvKing-Windows-x86_64-standard`（710 文件，0 Wayfern/148 资产，冒烟冷启 `interactive=true, exitCode=0`）及 CycloneDX 1.5 [sbom.json](../docs/sbom.json)（34 组件） |
 | 12 | 控制范围 & 交付文档 | ✅ 完成 | 未进行 React 重写/FastAPI/云同步等越界开发；交付完整报告与原始 JSON |
 
 ---
 
 ## 二、退出稳定性与性能对比（Phase 1 vs Phase 2，3 轮 A–E 中位数）
 
-原始数据见 [phase2-perf-results.json](file:///c:/Users/32770/Desktop/Env_king/reports/phase2-perf-results.json)。
+原始数据见 [phase2-perf-results.json](../reports/phase2-perf-results.json)。
 
 | 场景 | 指标 | Phase 1 报告基线 | Phase 2 实测中位数 | 变化与结论 |
 |---|---|---|---|---|
@@ -42,7 +42,7 @@
 
 ## 三、自动化测试实测结果
 
-原始汇总见 [phase2-test-results.json](file:///c:/Users/32770/Desktop/Env_king/reports/phase2-test-results.json)。
+原始汇总见 [phase2-test-results.json](../reports/phase2-test-results.json)。
 
 | 测试套件 | 结果 | 说明与证据等级 |
 |---|---|---|

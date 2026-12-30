@@ -23,8 +23,8 @@
 ## 二、界面与接口说明
 
 - UI 入口：**本地设置** → **旧版 OpenBrowser 数据安全迁移与回滚**
-- 实现模块：[legacy-migration.js](file:///c:/Users/32770/Desktop/Env_king/Browserapp/automation/legacy-migration.js)
-- 导出接口与 IPC（[main.js](file:///c:/Users/32770/Desktop/Env_king/Browserapp/main.js)）：
+- 实现模块：[legacy-migration.js](../Browserapp/automation/legacy-migration.js)
+- 导出接口与 IPC（[main.js](../Browserapp/main.js)）：
   - `migration:detect` (`detectLegacyOpenBrowserData`)
   - `migration:run` (`migrateLegacyOpenBrowserData`)
   - `migration:list` (`listLegacyMigrations`)
@@ -32,5 +32,5 @@
   - `migration:rollback` (`rollbackLegacyMigration`)
   - `migration:recover` (`recoverIncompleteMigrations` —— 中断迁移自恢复)
 - 自动化验证：
-  - `selftest:migration-safety`（[phase6-migration-safety-selftest.js](file:///c:/Users/32770/Desktop/Env_king/Browserapp/automation/phase6-migration-safety-selftest.js)）
-  - `selftest:migration-recovery`（[phase6-migration-recovery-selftest.js](file:///c:/Users/32770/Desktop/Env_king/Browserapp/automation/phase6-migration-recovery-selftest.js)）
+  - `selftest:migration-safety`（[phase6-migration-safety-selftest.js](../Browserapp/automation/phase6-migration-safety-selftest.js)）
+  - `selftest:migration-recovery`（[phase6-migration-recovery-selftest.js](../Browserapp/automation/phase6-migration-recovery-selftest.js)）

@@ -1,17 +1,17 @@
 <div align="center">
 
-<img src="./assets/openbrowser-title.svg" alt="OpenBrowser" width="820">
+# Env King
 
-[![Version](https://img.shields.io/badge/version-1.0.32-blue)](https://github.com/sheying2013/OpenBrowser)
-[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Ubuntu-lightgrey)](https://github.com/sheying2013/OpenBrowser)
+[![Version](https://img.shields.io/badge/version-1.0.32--envking-blue)](https://github.com/bofan7/Env-King)
+[![Platform](https://img.shields.io/badge/platform-Windows%2011%20x64-lightgrey)](https://github.com/bofan7/Env-King)
 [![License](https://img.shields.io/badge/license-MIT-green)](./LICENSE)
 [![Node](https://img.shields.io/badge/Node.js-LTS-339933.svg)](https://nodejs.org/)
 
-**Multi-language support / 多国语言支持**
+**Multi-language / 多语言**
 
-🇺🇸 **English** · 🇨🇳 [中文](./README_CN.md)
+🇺🇸 **English** · 🇨🇳 [简体中文](./README_CN.md)
 
-**Local fingerprint browser · Isolated Chromium profiles · Proxy / fingerprint / sync / RPA**
+**Local, self-hosted, open-source multi-workspace browser isolation manager built on standard Chromium / Google Chrome.**
 
 </div>
 
@@ -19,169 +19,71 @@
 
 ## Overview
 
-OpenBrowser is a local desktop fingerprint browser for managing multiple isolated Chromium environments. It combines profile isolation, proxy configuration, browser fingerprint controls, extension management, window synchronization, a local API, MCP integration, and local RPA workflows in one desktop app.
+**Env King** is a security-hardened, local-first multi-workspace browser manager derived from [sheying2013/OpenBrowser](https://github.com/sheying2013/OpenBrowser) (`v1.0.32`, MIT License).
 
-The app supports multiple UI languages, currently including English and Chinese.
+Unlike third-party custom-kernel forks, Env King **completely removes Wayfern and OpenBrowser-148 binary dependencies** as well as active fingerprint spoofing, and runs verified standard browsers instead:
 
-> Read the [disclaimer](./DISCLAIMER.md) before use. OpenBrowser does not guarantee anonymity, unique fingerprints, or compatibility with any specific website.
+- **Google Chrome Stable** (default, verified on Windows 11 x64 with Authenticode signature + Google LLC publisher + official install directory + SHA-256)
+- **Google Chrome for Testing** (supported provider contract; not runtime-verified on host without binary)
+- **Chromium** (supported provider contract for official snapshots or explicitly user-selected builds)
 
-## Contents
+Read [DISCLAIMER.md](./DISCLAIMER.md) and [Browserapp/THIRD-PARTY-NOTICES.md](./Browserapp/THIRD-PARTY-NOTICES.md) before use.
 
-- [Screenshots](#screenshots)
-- [Key features](#key-features)
-- [Supported platforms](#supported-platforms)
-- [Quick start](#quick-start)
-- [Packaging](#packaging)
-- [Self-tests](#self-tests)
-- [Project layout](#project-layout)
-- [Data and security](#data-and-security)
+---
 
-## Screenshots
+## Key Capabilities & Security Hardening
 
-| Overview | Environments |
-| :---: | :---: |
-| ![Overview](./docs/screenshots/openbrowser-overview.png) | ![Environments](./docs/screenshots/environment-management.png) |
-| Main navigation and module entry points | Profiles, start/stop controls, and groups |
-
-| Profile / fingerprint | Local settings |
-| :---: | :---: |
-| ![Profile editor](./docs/screenshots/profile-fingerprint-editor.png) | ![Settings](./docs/screenshots/automation-and-system.png) |
-| Proxy, fingerprint, and extension settings | Theme, language, and system options |
-
-## Key features
-
-| Area | What it provides |
+| Area | Implementation |
 | --- | --- |
-| **Profile isolation** | Separate Chromium profiles so cookies, cache, and storage do not mix. |
-| **Batch management** | Groups, tags, bulk start/stop, logs, and window sizing. |
-| **Proxy support** | HTTP / HTTPS / SOCKS proxies per environment, with egress checks. |
-| **Fingerprint controls** | Platform, language, timezone, user agent, Canvas, WebGL, WebRTC, and more. |
-| **Extension center** | Built-in, recommended, and local extensions loaded per environment. |
-| **Window sync** | CDP-based synchronization for clicks, scrolling, input, and tabs. |
-| **Local RPA** | Flows for navigation, waiting, clicking, typing, and screenshots. |
-| **Local API / MCP** | Dynamic high-port (41000-59999) endpoint with discovery file (`automation-info.json`) or custom `OPENBROWSER_API_PORT`. |
-| **Independent kernel** | Download a standalone Chromium kernel or use a custom local path. |
-| **Backup options** | Local, WebDAV, GitHub, and cloud-drive backups when explicitly enabled. |
+| **Strict Workspace Isolation** | Each environment uses an isolated `--user-data-dir` (no cookie, LocalStorage, IndexedDB, or cache bleed), rejecting system Chrome/Edge data dirs, overlaps, symlinks, and NTFS junctions. |
+| **Zero-Bundled-Kernel Supply Chain** | Wayfern / OpenBrowser-148 removed from runtime, scripts, and portable builds. All Windows launches verify Authenticode signature, PE architecture, real path, and checksum via source-built [WinInspect.cs](./Browserapp/native/WinInspect.cs) before execution. |
+| **Verified Process Lifecycle** | Pre-stop and crash-recovery termination verify PID, executable path, creation timestamp, isolated `--user-data-dir`, and profile ownership before closing or cleaning helpers. |
+| **Site Data & Account Safety** | Single unified locked cleanup core (`cache`, `cookies`, `storage`, `cache+cookies`, `cookies+storage`, `all`) including `-wal`/`-shm`/`-journal` files; local account exclusivity prevents concurrent duplicate launches and locks account bindings while active. |
+| **OAuth Transient Launch** | External OAuth URLs enforce HTTPS by default (HTTP restricted to loopback), pass as transient launch arguments (`transientStartUrl`) without polluting persisted `startUrl` / SQLite / backups, and redact `state`/`nonce`/`code`/`token` in logs. |
+| **Read-Only Offline Privacy Diagnostics** | Reports real Web API & filesystem isolation findings with explicit evidence provenance (`headless-temp-browser`, `manager-process`, `profile-config`). Offline diagnostics never contact proxies or external IP endpoints unless explicitly authorized. |
+| **Upstream `v1.0.32` Migration & Rollback** | Read-only snapshot import from `openbrowser-data.db` (WAL-safe without modifying source DB or decrypting credentials) / `openbrowser-engine.json` / `browser-profiles-v2/`, with phased manifests, confirmation modal, and recoverable `migration-trash` staging. |
 
-## Supported platforms
+---
 
-| Platform | Architecture | Status |
-| --- | --- | --- |
-| Windows | x86_64 | ✅ Supported |
-| macOS | x86_64 | ✅ Supported |
-| macOS | arm64 | ✅ Supported |
-| Ubuntu | x86_64 | ✅ Supported |
+## Quick Start (Windows 11 x64)
 
-## Quick start
-
-Requires Node.js LTS and npm.
+Requirements: Node.js LTS (tested on `v24.22.1`) and installed Google Chrome Stable.
 
 ```bash
 cd Browserapp
-npm ci --include=dev
-npm run selftest
+npm install
 npm start
 ```
 
-Or use the launcher scripts from the repository root:
-
-| Platform | Launcher |
-| --- | --- |
-| macOS | [`start-test.command`](./start-test.command) |
-| Windows | [`start-test.cmd`](./start-test.cmd) |
-| Ubuntu | [`start-test.sh`](./start-test.sh) |
-
-## Packaging
+### Run Full Verification Suite (31 Suites)
 
 ```bash
-cd Browserapp
-# Optional: OPENBROWSER_PACKAGE_ARCH=x86_64 or arm64
-# Ubuntu x86_64 only: explicitly fetch the Chrome for Testing package seed.
-npm run prepare:linux-kernel
-npm run package:portable
+# Recompile WinInspect, build Windows portable payload, regenerate SBOM, and run all 31 suites:
+node Browserapp/scripts/build-win-inspect.js
+npm --prefix Browserapp run prepare:bundled-kernel
+npm --prefix Browserapp run package:portable
+node Browserapp/scripts/generate-sbom.js
+npm --prefix Browserapp run selftest:phase7
 ```
 
-Build output is written to `Browserapp/dist/`.
-
-| Platform | Output notes |
-| --- | --- |
-| Windows | Includes `START.cmd`. |
-| macOS | Includes `OpenBrowser.app` and `启动.command`. |
-| Ubuntu x86_64 | Includes an `OpenBrowser-…tar.gz` portable archive and launcher. |
-
-Ubuntu packages include Chrome for Testing under
-`kernels/chrome-for-testing/chrome-linux64`; the application never downloads a
-kernel at runtime. Run the package as a normal desktop user, not with `sudo`.
-If required, install the standard Electron/Chromium desktop libraries:
-
-```bash
-sudo apt-get install libatk-bridge2.0-0 libatk1.0-0 libatspi2.0-0 libcups2 libdrm2 libgbm1 libglib2.0-0 libgtk-3-0 libnspr4 libnss3 libxcomposite1 libxdamage1 libxfixes3 libxkbcommon0 libxrandr2
-```
-
-## Self-tests
-
-```bash
-cd Browserapp
-npm run selftest
-npm run selftest:automation
-npm run selftest:protocol
-npm run selftest:isolation
-npm run selftest:kernel
-npm run selftest:cloud
-```
-
-## Project layout
-
-```text
-OpenBrowser/
-├── Browserapp/            # App source
-├── docs/screenshots/      # Screenshots
-├── start-test.command     # macOS launcher
-├── start-test.cmd         # Windows launcher
-├── start-test.sh          # Ubuntu launcher
-├── DISCLAIMER.md
-├── LICENSE
-├── README.md              # English documentation
-└── README_CN.md           # Chinese documentation
-```
-
-This repository contains source code and documentation only. It does not include profiles, cookies, proxy credentials, bundled kernel binaries, or installers. Official Windows x64 and macOS arm64 builds use the matching Wayfern kernel during CI packaging; macOS x86_64 builds use the OpenBrowser 148 kernel; Ubuntu x86_64 builds explicitly fetch Chrome for Testing during CI packaging.
-
-## Data and security
-
-- The local API binds to loopback by default.
-- If `OPENBROWSER_API_KEY` is set, requests must include the `api-key` header.
-- Browser startup failures are appended to the local-only `browser-startup.log` under the user's OpenBrowser data directory. Inspect it with `npm run log:startup` from `Browserapp/`; logs are ignored by Git.
-- Third-party notices are documented in [`THIRD-PARTY-NOTICES.md`](./Browserapp/THIRD-PARTY-NOTICES.md).
-- Cloud backup integrations only connect outward after explicit user configuration.
-
-## Documentation
-
-- [Automation module](./Browserapp/automation/README.md)
-- [Disclaimer](./DISCLAIMER.md)
-- [Third-party notices](./Browserapp/THIRD-PARTY-NOTICES.md)
+Portable output is created at `Browserapp/dist/EnvKing-Windows-x86_64-standard/` (launch via `START.cmd` or `runtime\EnvKing.exe`).
 
 ---
 
-<details>
-<summary>Third-party kernel sources</summary>
+## Documentation & Audit Reports
 
-<br>
-
-The independent kernel comes from [Donut Browser](https://github.com/zhom/donutbrowser) / [Wayfern](https://wayfern.com/) by [zhom](https://github.com/zhom). Update feed: [wayfern.json](https://donutbrowser.com/wayfern.json). Terms: [Wayfern ToS](https://wayfern.com/tos).
-
-The repository does not store kernel binaries. Official platform packages obtain the matching Wayfern kernel from the official feed during CI packaging; macOS x86_64 packages use the checked-in OpenBrowser 148 runtime.
-
-</details>
-
-## License
-
-[MIT](./LICENSE)
+- [Phase 7 Audit & Pre/Post-Fix Evidence](./docs/phase7-audit.md)
+- [Phase 7 Final Acceptance Report](./docs/phase7-final-report.md)
+- [Browser Provider & Verification Architecture](./docs/browser-provider.md)
+- [Network Behavior Audit](./docs/network-audit.md)
+- [Diagnostics Evidence & Limitations](./docs/diagnostics-limitations.md)
+- [Legacy Migration & Rollback Guide](./docs/migration-guide.md)
+- [Build & Verification Guide](./docs/build-and-verification.md)
+- [CycloneDX 1.5 SBOM](./docs/sbom.json)
 
 ---
 
-<div align="center">
+## Upstream Attribution & License
 
-If OpenBrowser is useful to you, a Star is appreciated ⭐
-
-</div>
+- **License**: [MIT](./LICENSE) (see [Browserapp/THIRD-PARTY-NOTICES.md](./Browserapp/THIRD-PARTY-NOTICES.md) for third-party component notices including `desktop-shell` / Electron and `chrome-power` adaptation notice in `native-input-mirror.cs`).
+- **Upstream Base**: Derived from [sheying2013/OpenBrowser](https://github.com/sheying2013/OpenBrowser) tag `v1.0.32`.
