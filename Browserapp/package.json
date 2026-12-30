@@ -23,6 +23,7 @@
     "selftest:phase7-lifecycle": "node automation/phase7-site-data-lifecycle-selftest.js",
     "selftest:phase7-misc": "node automation/phase7-account-diagnostics-oauth-kernel-selftest.js",
     "selftest:phase7-gui": "node automation/phase7-gui-acceptance-selftest.js",
+    "selftest:restore-session": "node automation/restore-session-selftest.js",
     "selftest:phase7": "node scripts/run-phase7-tests.js",
     "selftest": "node environment-audit-selftest.js",
     "selftest:automation": "node automation/automation-selftest.js",

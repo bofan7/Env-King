@@ -472,7 +472,7 @@
                   <strong>标签管理</strong>
                   <div class="segmented" id="editor-tab-mode">
                     <label><input type="radio" name="editor-tab-mode" value="fixed" checked>每次打开特定网址</label>
-                    <label><input type="radio" name="editor-tab-mode" value="restore">打开关闭前的标签页</label>
+                    <label><input type="radio" name="editor-tab-mode" value="restore">打开关闭前的标签页（自动恢复上次网页）</label>
                   </div>
                   <label>打开指定网址（选填，多行）<textarea id="editor-start-urls" rows="3" placeholder="可与平台「指定地址」叠加，换行分隔"></textarea></label>
                   <label>屏蔽指定网址（选填，多行或逗号）<textarea id="editor-block-urls" rows="2" placeholder="例如：*.tracker.com&#10;track.example.com"></textarea></label>
@@ -510,7 +510,7 @@
                   <label class="check-row"><input id="editor-show-bookmark-bar" type="checkbox"> 显示书签栏</label>
                   <label class="check-row"><input id="editor-upload-bookmarks" type="checkbox"> 关闭时自动上传书签到备份包</label>
                   <label class="check-row"><input id="editor-allow-signin" type="checkbox"> 允许登录 Chrome</label>
-                  <label class="check-row"><input id="editor-restore-session" type="checkbox"> 恢复会话（与标签管理联动）</label>
+                  <label class="check-row"><input id="editor-restore-session" type="checkbox"> 自动恢复上次打开的所有网页（与「标签管理」联动）</label>
                   <label class="check-row"><input id="editor-clear-cache" type="checkbox"> 启动时清除缓存</label>
                 </div>
               </section>
@@ -1465,6 +1465,7 @@
       </div>
     </div>
     <label>打开指定网页（可选）<input name="startUrl" id="profile-create-start-url" type="text" inputmode="url" placeholder="example.com 或 https://example.com" autocomplete="off" spellcheck="false"></label>
+    <label class="check-row"><input id="profile-create-restore-session" type="checkbox"> 打开环境后自动恢复上次的所有网页（标签页会话）</label>
     <div class="network-mode-block">
       <span class="network-mode-label">网络模式</span>
       <div class="segmented" id="create-network-mode" role="radiogroup" aria-label="网络模式">
@@ -1567,6 +1568,7 @@
           <label class="check-row"><input id="batch-add-clear-cache" type="checkbox"> 启动时清空缓存</label>
           <label class="check-row"><input id="batch-add-multi-open" type="checkbox"> 允许环境多开</label>
         </div>
+        <label class="check-row"><input id="batch-add-restore-session" type="checkbox"> 打开环境后自动恢复上次的所有网页</label>
       </div>
     </details>
     <label>偏好设置
@@ -1609,6 +1611,7 @@
       <label>启动时清缓存<select id="batch-pref-clear-cache"><option value="keep">保持不变</option><option value="on">开启</option><option value="off">关闭</option></select></label>
       <label>多开模式<select id="batch-pref-multi-open"><option value="keep">保持不变</option><option value="on">开启</option><option value="off">关闭</option></select></label>
     </div>
+    <label>自动恢复上次网页<select id="batch-pref-restore-session"><option value="keep">保持不变</option><option value="on">开启（自动恢复上次的所有网页）</option><option value="off">关闭（每次打开指定网址）</option></select></label>
     <div class="dialog-actions"><button value="cancel" class="outline">取消</button><button value="default" class="primary" id="batch-preferences-submit">应用到选中环境</button></div>
   </form></dialog>
 

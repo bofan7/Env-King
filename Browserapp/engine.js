@@ -2386,11 +2386,13 @@ class BrowserEngine {
           const urlStr = String(payload.startUrl || '').trim();
           profile.startUrl = urlStr;
           profile.platform = { ...(profile.platform || {}), startUrl: urlStr };
+          profile.advanced = { ...(profile.advanced || {}), startUrls: urlStr };
         } else if (payload.clearStartUrl) {
           profile.startUrl = '';
           if (profile.platform) {
             profile.platform = { ...profile.platform, startUrl: '' };
           }
+          profile.advanced = { ...(profile.advanced || {}), startUrls: '' };
         }
 
         if (payload.os !== undefined && payload.os) {
@@ -2399,17 +2401,35 @@ class BrowserEngine {
 
         if (payload.width !== undefined || payload.height !== undefined) {
           const currentViewport = profile.viewport || {};
+          const nextWidth = Number.isInteger(payload.width) ? payload.width : (currentViewport.width || profile.width || 1280);
+          const nextHeight = Number.isInteger(payload.height) ? payload.height : (currentViewport.height || profile.height || 820);
+          profile.width = nextWidth;
+          profile.height = nextHeight;
           profile.viewport = {
             ...currentViewport,
-            width: Number.isInteger(payload.width) ? payload.width : (currentViewport.width || 1280),
-            height: Number.isInteger(payload.height) ? payload.height : (currentViewport.height || 800),
+            width: nextWidth,
+            height: nextHeight,
           };
         }
 
         if (payload.preferenceModes && typeof payload.preferenceModes === 'object') {
+          const modes = payload.preferenceModes;
+          const nextAdvanced = { ...(profile.advanced || {}) };
+          for (const key of ['blockImages', 'blockSound', 'clearCacheOnStart', 'multiOpen']) {
+            if (modes[key] === 'on') nextAdvanced[key] = true;
+            else if (modes[key] === 'off') nextAdvanced[key] = false;
+          }
+          if (modes.restoreSession === 'on') {
+            nextAdvanced.restoreSession = true;
+            nextAdvanced.tabMode = 'restore';
+          } else if (modes.restoreSession === 'off') {
+            nextAdvanced.restoreSession = false;
+            nextAdvanced.tabMode = 'fixed';
+          }
+          profile.advanced = nextAdvanced;
           profile.preferenceModes = {
             ...(profile.preferenceModes || {}),
-            ...payload.preferenceModes,
+            ...modes,
           };
         }
 
@@ -2851,6 +2871,22 @@ class BrowserEngine {
     try { const prefs = JSON.parse(await fsp.readFile(file, 'utf8')); if (prefs.partition) prefs.partition.per_host_zoom_levels = {}; if (prefs.browser && 'default_zoom_level' in prefs.browser) prefs.browser.default_zoom_level = 0; await fsp.writeFile(file, JSON.stringify(prefs), 'utf8'); } catch (_) {}
   }
 
+  async hasSavedBrowserSession(root) {
+    const defaultRoot = path.join(root, 'Default');
+    try {
+      const sessionsDir = path.join(defaultRoot, 'Sessions');
+      const entries = await fsp.readdir(sessionsDir);
+      if (entries.some((name) => /^(Session|Tabs)_\d+$/i.test(name))) return true;
+    } catch (_) {}
+    for (const legacyName of ['Last Session', 'Last Tabs', 'Current Session', 'Current Tabs']) {
+      try {
+        const st = await fsp.stat(path.join(defaultRoot, legacyName));
+        if (st.isFile() && st.size > 0) return true;
+      } catch (_) {}
+    }
+    return false;
+  }
+
   async resetTabs(root) {
     const profile = path.join(root, 'Default');
     for (const name of ['Sessions', 'Current Session', 'Current Tabs', 'Last Session', 'Last Tabs']) {
@@ -3085,10 +3121,9 @@ class BrowserEngine {
         prefs.download.prompt_for_download = false;
       }
     }
-    if (profile.advanced.blockRestoreDialog) {
-      prefs.session ||= {};
-      prefs.session.restore_on_startup = profile.advanced.tabMode === 'restore' || profile.advanced.restoreSession ? 1 : 5;
-    }
+    const shouldRestoreSession = profile.advanced.tabMode === 'restore' || Boolean(profile.advanced.restoreSession);
+    prefs.session ||= {};
+    prefs.session.restore_on_startup = shouldRestoreSession ? 1 : 5;
     await writeRawAtomically(file, JSON.stringify(prefs), 0o600);
     try {
       const persisted = JSON.parse(await fsp.readFile(file, 'utf8'));
@@ -4136,7 +4171,7 @@ class BrowserEngine {
     }
   }
 
-  async keepDefaultTab(port, startUrl) {
+  async keepDefaultTab(port, startUrl, extraAllowedUrls = []) {
     const values = await cdp.tabs(port); if (!values.length) return;
     const expected = String(startUrl || '').trim();
     let keep = values.find((tab) => this.isStartPageUrl(tab.url)) || values[0];
@@ -4166,7 +4201,17 @@ class BrowserEngine {
       || after.find((tab) => preferredId && tab.id === preferredId)
       || after[0]
       || keep;
-    for (const tab of after) if (tab.id !== keep.id) await cdp.closeTab(port, tab.id).catch(() => {});
+    const allowedSet = new Set(
+      [expected, ...(Array.isArray(extraAllowedUrls) ? extraAllowedUrls : [])]
+        .map((u) => String(u || '').trim().replace(/\/+$/, '').toLowerCase())
+        .filter(Boolean)
+    );
+    for (const tab of after) {
+      if (tab.id === keep.id) continue;
+      const tabNorm = String(tab.url || '').trim().replace(/\/+$/, '').toLowerCase();
+      if (allowedSet.has(tabNorm)) continue;
+      await cdp.closeTab(port, tab.id).catch(() => {});
+    }
     await cdp.activateTab(port, keep.id).catch(() => {});
   }
 
@@ -5593,7 +5638,8 @@ class BrowserEngine {
     }
     startupResources.lifecycleGeneration = lifecycleGeneration;
     this.assertStartGenerationActive(profile.id, lifecycleGeneration);
-    restoreSession = profile.advanced.tabMode === 'restore' || profile.advanced.restoreSession;
+    restoreSession = profile.advanced.tabMode === 'restore' || Boolean(profile.advanced.restoreSession);
+    const hasSavedSession = restoreSession ? await this.hasSavedBrowserSession(root) : false;
     await this.prepareProfileFilesForStart(root, profile, restoreSession);
     await removeSingletonFiles(root, { attempts: 6, delayMs: 40 });
     const pageNetwork = this.networkInfo.get(profile.id) || {};
@@ -5687,7 +5733,7 @@ class BrowserEngine {
       } else {
         args.push('about:blank');
       }
-    } else if (!restoreSession) {
+    } else if (!restoreSession || !hasSavedSession) {
       if (controlMode === 'standard') {
         const urlsToOpen = customStartUrls.length ? customStartUrls : (startUrl ? [startUrl] : ['about:blank']);
         for (const u of urlsToOpen) {
@@ -5958,9 +6004,9 @@ class BrowserEngine {
     }
     if (controlMode === 'advanced' && connection) {
       item.startupExtensionGuard = this.suppressStartupExtensionPages(connection, reconciled.installed || []).catch((error) => this.emit({ type: 'sync-error', action: 'startup-extension-pages', id: profile.id, message: error.message }));
-      if ((transientUrl || !restoreSession) && startUrl) {
+      if ((transientUrl || !restoreSession || !hasSavedSession) && startUrl) {
         try {
-          await this.keepDefaultTab(item.port, startUrl);
+          await this.keepDefaultTab(item.port, startUrl, transientUrl ? [] : customStartUrls);
         } catch (_) {}
       }
       await this.applyEnvWindowTitle(item.port, profile).catch(() => {});
@@ -6369,7 +6415,7 @@ class BrowserEngine {
           await Promise.race([
             (async () => {
               try {
-                await item.cdpConnection?.command?.('Browser.close', {}, { timeout: 5000 });
+                await item.cdpConnection?.command?.('Browser.close', {}, 5000);
               } catch (_) {
                 const ws = await cdp.browserSocket(item.port).catch(() => null);
                 if (ws) await cdp.call(ws, 'Browser.close', {}, 4000).catch(() => {});

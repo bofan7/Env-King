@@ -53,6 +53,7 @@ const SUITES = [
   { name: 'selftest:phase7-lifecycle', args: ['automation/phase7-site-data-lifecycle-selftest.js'] },
   { name: 'selftest:phase7-misc', args: ['automation/phase7-account-diagnostics-oauth-kernel-selftest.js'] },
   { name: 'selftest:phase7-gui', args: ['automation/phase7-gui-acceptance-selftest.js'] },
+  { name: 'selftest:restore-session', args: ['automation/restore-session-selftest.js'] },
 ];
 
 function sha256File(filePath) {

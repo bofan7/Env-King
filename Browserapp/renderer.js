@@ -2442,7 +2442,7 @@ function editorDraft(strict = true) {
       saveIndexedDB: $('#editor-save-indexeddb')?.checked !== false,
       saveHistory: $('#editor-save-history')?.checked !== false,
       allowSignin: Boolean($('#editor-allow-signin')?.checked),
-      restoreSession: tabMode === 'restore' || Boolean($('#editor-restore-session')?.checked),
+      restoreSession: tabMode === 'restore',
       blockVideo: Boolean($('#editor-block-video')?.checked),
       blockImages: Boolean($('#editor-block-images')?.checked),
       clearCacheOnStart: Boolean($('#editor-clear-cache')?.checked),
@@ -2759,7 +2759,8 @@ function applyProfileToEditor(profile) {
     ['#editor-show-bookmark-bar', advanced.showBookmarkBar],
     ['#editor-upload-bookmarks', advanced.uploadBookmarks],
   ]) editorCheck(sel, value);
-  const tabMode = advanced.tabMode === 'restore' ? 'restore' : 'fixed';
+  const tabMode = advanced.tabMode === 'restore' || advanced.restoreSession ? 'restore' : 'fixed';
+  editorCheck('#editor-restore-session', tabMode === 'restore');
   const tabRadio = document.querySelector('input[name="editor-tab-mode"][value="' + tabMode + '"]');
   if (tabRadio) tabRadio.checked = true;
   editorSet('#editor-start-urls', advanced.startUrls || '');
@@ -5445,6 +5446,8 @@ async function openCreateProfileDialog() {
   document.querySelectorAll('#profile-create-platform-chips .mini-chip').forEach((c) => c.classList.remove('active'));
   const createSaveToLib = $('#create-proxy-save-to-library');
   if (createSaveToLib) createSaveToLib.checked = false;
+  const createRestore = $('#profile-create-restore-session');
+  if (createRestore) createRestore.checked = false;
   syncThemedSelects($('#profile-dialog'));
   $('#profile-dialog')?.showModal();
 }
@@ -5553,7 +5556,12 @@ $('#profile-form').addEventListener('submit', async (event) => {
     startUrl,
     platform: { type: 'other', startUrl },
     ...(template?.platform ? { platform: { ...template.platform, startUrl } } : {}),
-    advanced: { ...(template?.advanced || {}), startUrls: startUrl },
+    advanced: {
+      ...(template?.advanced || {}),
+      startUrls: startUrl,
+      restoreSession: Boolean($('#profile-create-restore-session')?.checked),
+      tabMode: $('#profile-create-restore-session')?.checked ? 'restore' : 'fixed',
+    },
     privacy: {
       languageMode: 'ip',
       langFromIp: true,
@@ -5663,6 +5671,17 @@ const onEditorFormChange = (event) => {
 };
 $('#profile-editor-form').addEventListener('input', onEditorFormChange);
 $('#profile-editor-form').addEventListener('change', onEditorFormChange);
+document.querySelectorAll('input[name="editor-tab-mode"]').forEach((radio) => {
+  radio.addEventListener('change', () => {
+    const restoreCheck = $('#editor-restore-session');
+    if (restoreCheck) restoreCheck.checked = radio.value === 'restore' && radio.checked;
+  });
+});
+$('#editor-restore-session')?.addEventListener('change', (event) => {
+  const mode = event.currentTarget.checked ? 'restore' : 'fixed';
+  const targetRadio = document.querySelector('input[name="editor-tab-mode"][value="' + mode + '"]');
+  if (targetRadio) targetRadio.checked = true;
+});
 
 // Platform preset → fill 指定地址
 function applyPlatformPresetToStartUrl() {
@@ -5866,6 +5885,7 @@ $('#batch-add').addEventListener('click', async () => {
   if ($('#batch-add-block-sound')) $('#batch-add-block-sound').checked = false;
   if ($('#batch-add-clear-cache')) $('#batch-add-clear-cache').checked = false;
   if ($('#batch-add-multi-open')) $('#batch-add-multi-open').checked = false;
+  if ($('#batch-add-restore-session')) $('#batch-add-restore-session').checked = false;
   const fields = $('#batch-add-proxy-fields'); if (fields) fields.hidden = true;
   const template = $('#batch-add-template');
   if (template) {
@@ -5920,6 +5940,7 @@ $('#batch-add-form').addEventListener('submit', async (event) => {
   const blockSound = Boolean($('#batch-add-block-sound')?.checked);
   const clearCache = Boolean($('#batch-add-clear-cache')?.checked);
   const multiOpen = Boolean($('#batch-add-multi-open')?.checked);
+  const restoreSession = Boolean($('#batch-add-restore-session')?.checked);
 
   const used = new Set(ui.profiles.map((item) => item.id)); const created = [];
   while (created.length < count) {
@@ -5950,6 +5971,8 @@ $('#batch-add-form').addEventListener('submit', async (event) => {
         blockSound,
         clearCacheOnStart: clearCache,
         multiOpen,
+        restoreSession,
+        tabMode: restoreSession ? 'restore' : 'fixed',
       },
       os: batchOs,
       width: bWidth,
@@ -6788,6 +6811,8 @@ $('#profile-create-template')?.addEventListener('change', (event) => {
     const proxyFields = $('#create-proxy-fields');
     if (proxyFields) proxyFields.hidden = true;
   }
+  const createRestore = $('#profile-create-restore-session');
+  if (createRestore) createRestore.checked = Boolean(target.advanced?.restoreSession || target.advanced?.tabMode === 'restore');
   syncThemedSelects($('#profile-dialog'));
   toast(tx('已沿用所选环境偏好设置'));
 });
@@ -6821,6 +6846,7 @@ $('#batch-add-template')?.addEventListener('change', (event) => {
   if ($('#batch-add-block-sound')) $('#batch-add-block-sound').checked = Boolean(target.advanced?.blockAudio);
   if ($('#batch-add-clear-cache')) $('#batch-add-clear-cache').checked = Boolean(target.advanced?.clearCacheOnStart);
   if ($('#batch-add-multi-open')) $('#batch-add-multi-open').checked = Boolean(target.advanced?.allowMultiOpen);
+  if ($('#batch-add-restore-session')) $('#batch-add-restore-session').checked = Boolean(target.advanced?.restoreSession || target.advanced?.tabMode === 'restore');
   if (targetStartUrl) {
     const platformSelect = $('#batch-add-platform');
     if (platformSelect) {
@@ -7891,7 +7917,7 @@ $('#batch-edit-preferences')?.addEventListener('click', () => {
   $('#batch-pref-clear-start-url').checked = false;
   $('#batch-pref-os').value = '';
   $('#batch-pref-resolution').value = '';
-  ['batch-pref-block-images', 'batch-pref-block-sound', 'batch-pref-clear-cache', 'batch-pref-multi-open']
+  ['batch-pref-block-images', 'batch-pref-block-sound', 'batch-pref-clear-cache', 'batch-pref-multi-open', 'batch-pref-restore-session']
     .forEach((id) => { const el = $('#' + id); if (el) el.value = 'keep'; });
   const summary = $('#batch-pref-summary');
   if (summary) summary.textContent = `将偏好设置统一应用到已勾选的 ${selectedCount} 个环境`;
@@ -7919,6 +7945,7 @@ $('#batch-preferences-form')?.addEventListener('submit', async (event) => {
     blockSound: $('#batch-pref-block-sound')?.value || 'keep',
     clearCacheOnStart: $('#batch-pref-clear-cache')?.value || 'keep',
     multiOpen: $('#batch-pref-multi-open')?.value || 'keep',
+    restoreSession: $('#batch-pref-restore-session')?.value || 'keep',
   };
 
   let width, height;
@@ -7990,7 +8017,12 @@ $('#batch-preferences-form')?.addEventListener('submit', async (event) => {
       if (os) item.os = os;
       if (width && height) { item.width = width; item.height = height; }
       for (const [key, mode] of Object.entries(preferenceModes)) {
-        if (mode !== 'keep') item.advanced = { ...(item.advanced || {}), [key]: mode === 'on' };
+        if (mode === 'keep') continue;
+        if (key === 'restoreSession') {
+          item.advanced = { ...(item.advanced || {}), restoreSession: mode === 'on', tabMode: mode === 'on' ? 'restore' : 'fixed' };
+        } else {
+          item.advanced = { ...(item.advanced || {}), [key]: mode === 'on' };
+        }
       }
     }
 
