@@ -203,11 +203,35 @@ async function getProfileStorageStats(profileRoot) {
   };
 }
 
+function assertAccountBindingMutable(profileId, previousProfile, nextProfile, activeSets = {}) {
+  const id = String(profileId || nextProfile?.id || '');
+  if (!id || !previousProfile || !nextProfile) return;
+  const isActive = Boolean(
+    activeSets.running?.has?.(id)
+    || activeSets.starting?.has?.(id)
+    || activeSets.stopping?.has?.(id)
+    || [...(activeSets.reserved?.values?.() || [])].some((r) => r?.profileId === id),
+  );
+  if (!isActive) return;
+
+  const prevKey = accountIdentityKey(previousProfile);
+  const nextKey = accountIdentityKey(nextProfile);
+  const prevGuard = previousProfile.preventDuplicateAccountLaunch !== false;
+  const nextGuard = nextProfile.preventDuplicateAccountLaunch !== false;
+  if (prevKey !== nextKey || prevGuard !== nextGuard) {
+    const err = new Error('工作区在运行、启动或停止期间禁止修改账号身份绑定字段（允许更新登录状态与备注）');
+    err.code = 'ACCOUNT_BINDING_LOCKED_WHILE_RUNNING';
+    err.profileId = id;
+    throw err;
+  }
+}
+
 module.exports = {
   LOGIN_STATES,
   normalizeLoginStatus,
   accountIdentityKey,
   findConflictingRunningAccount,
+  assertAccountBindingMutable,
   validateOAuthUrl,
   getProfileStorageStats,
 };

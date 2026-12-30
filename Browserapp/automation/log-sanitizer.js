@@ -38,7 +38,7 @@ const DEFAULT_SENSITIVE_KEYS = [
  * Credentials, session handles and direct identifiers all reach servers as
  * query parameters often enough that logging a raw URL is unsafe.
  */
-const SENSITIVE_QUERY_KEY = /^(?:token|access_?token|refresh_?token|id_?token|auth|authorization|api_?key|apikey|secret|client_?secret|password|passwd|pwd|session|session_?id|sid|jwt|assertion|code|signature|sig|credential|credentials|email|e_?mail|mail|phone|mobile|username|user_?name|user|account|login)$/i;
+const SENSITIVE_QUERY_KEY = /^(?:token|access_?token|refresh_?token|id_?token|id_?token_?hint|login_?hint|auth|authorization|api_?key|apikey|secret|client_?secret|client_?id|password|passwd|pwd|session|session_?id|sid|jwt|assertion|code|code_?challenge|code_?verifier|state|nonce|redirect_?uri|scope|samlrequest|samlresponse|signature|sig|credential|credentials|email|e_?mail|mail|phone|mobile|username|user_?name|user|account|login)$/i;
 
 /**
  * Reduce a URL to a form that is safe to write to a log file.
@@ -207,6 +207,16 @@ function sanitizeLogArgs(args, options) {
   return Array.from(args || []).map((arg) => sanitizeLogArg(arg, options));
 }
 
+function safeUrlOriginPath(url) {
+  if (url === null || url === undefined || url === '') return '';
+  try {
+    const parsed = new URL(String(url));
+    return `${parsed.origin}${parsed.pathname}`;
+  } catch (_) {
+    return sanitizeStringPayloadForLog(String(url));
+  }
+}
+
 module.exports = {
   DEFAULT_SENSITIVE_KEYS,
   maskSecretString,
@@ -218,5 +228,6 @@ module.exports = {
   sanitizeLogArg,
   sanitizeLogArgs,
   sanitizeUrlForLog,
+  safeUrlOriginPath,
   SENSITIVE_QUERY_KEY,
 };

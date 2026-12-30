@@ -50,10 +50,13 @@ function sanitizeProfile(value) {
 
   const rawBrowserControlMode = String(value.browserControlMode || advancedValue.browserControlMode || "standard").trim().toLowerCase();
   const browserControlMode = rawBrowserControlMode === "advanced" ? "advanced" : "standard";
-  const rawBrowserEngineId = String(value.browserEngineId || value.kernelId || "chrome-stable").trim().toLowerCase();
+  const rawEngineInput = value.browserEngineId !== undefined ? value.browserEngineId : value.kernelId;
+  const rawBrowserEngineId = String(rawEngineInput || "").trim().toLowerCase();
   const browserEngineId = ["chrome-stable", "chrome-for-testing", "chromium"].includes(rawBrowserEngineId)
     ? rawBrowserEngineId
-    : "chrome-stable";
+    : null;
+  const rawExpectedSha = String(value.expectedSha256 || "").trim().toLowerCase();
+  const expectedSha256 = /^[a-f0-9]{64}$/.test(rawExpectedSha) ? rawExpectedSha : null;
   const rawBrowserPath = String(value.browserExecutablePath || value.browserPath || "").trim();
   if (rawBrowserPath && isLegacyForbiddenKernelPath(rawBrowserPath)) {
     throw new Error("Legacy or Wayfern browser executable paths are not allowed");
@@ -67,8 +70,11 @@ function sanitizeProfile(value) {
     name: value.name.slice(0, 100),
     title: String(value.title || value.displayName || "").slice(0, 120),
     startUrl: effectiveStartUrl,
-    browser: browserEngineId === "chrome-for-testing" ? "Chrome for Testing" : (browserEngineId === "chromium" ? "Chromium" : "Google Chrome"),
+    browser: browserEngineId === "chrome-for-testing"
+      ? "Chrome for Testing"
+      : (browserEngineId === "chromium" ? "Chromium" : (browserEngineId === "chrome-stable" ? "Google Chrome" : String(value.browser || "默认标准内核").slice(0, 64))),
     browserEngineId,
+    expectedSha256,
     browserControlMode,
     browserExecutablePath: rawBrowserPath ? rawBrowserPath.slice(0, 1024) : null,
     downloadPath: String(value.downloadPath || "").trim().slice(0, 1024),
@@ -79,6 +85,12 @@ function sanitizeProfile(value) {
     loginStatusNote: String(value.loginStatusNote || "").slice(0, 500),
     loginStatusUpdatedAt: value.loginStatusUpdatedAt ? String(value.loginStatusUpdatedAt).slice(0, 40) : null,
     lastOpenedAt: value.lastOpenedAt ? String(value.lastOpenedAt).slice(0, 40) : null,
+    migratedFromId: value.migratedFromId ? String(value.migratedFromId).slice(0, 120) : null,
+    migrationId: value.migrationId ? String(value.migrationId).slice(0, 80) : null,
+    migrationGeneration: Number.isInteger(Number(value.migrationGeneration)) && Number(value.migrationGeneration) > 0
+      ? Number(value.migrationGeneration)
+      : null,
+    migratedAt: value.migratedAt ? String(value.migratedAt).slice(0, 40) : null,
     os: String(value.os || value.fingerprint?.os || value.privacy?.fingerprint?.os || "Windows").slice(0, 40),
     location: String(value.location || "Local").slice(0, 80),
     networkMode,

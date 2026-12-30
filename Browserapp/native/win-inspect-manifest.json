@@ -3,10 +3,10 @@
   "sourceFile": "WinInspect.cs",
   "binaryFile": "envking-win-inspect.exe",
   "sourceSha256": "5ac8e8a4e04fef57c967c8b1ad83681f1ef5b057d0cf114122faf0dcb6353313",
-  "binarySha256": "9995873de16cd3a41c12e0a6d5099846554b73966c001b2389b3f572b61531cd",
+  "binarySha256": "9d4b2b95fab9cb67c6fc5d7b6e9b44a838379b090d01e8f794f414b893476b13",
   "sourceBytes": 27521,
   "binaryBytes": 17408,
   "platform": "win32-x64",
   "compiler": "csc.exe",
-  "builtAt": "2026-12-29T16:46:14.323Z"
+  "builtAt": "2026-12-30T00:05:09.115Z"
 }

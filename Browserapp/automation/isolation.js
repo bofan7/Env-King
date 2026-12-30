@@ -537,6 +537,14 @@ function terminateProcessesUsingProfile(profileRoot, options = {}) {
           timeout: PROCESS_SCAN_TIMEOUT_MS,
         });
       } else {
+        const rec = recMap.get(pid);
+        const { processIdentity } = require('./protocol/cross-platform');
+        const idCheck = processIdentity(pid, {
+          expectedExecutables: options.expectedExecutables || [],
+          expectedUserDataDir: profileRoot,
+          expectedCreationTimeMs: rec?.creationTimeMs || null,
+        });
+        if (!idCheck.ok) continue;
         process.kill(pid, 'SIGKILL');
       }
     } catch (_) {}
@@ -816,13 +824,19 @@ async function ensureDataRootIsolationSecure(dataRoot, options = {}) {
 /**
  * Audit isolation between running profiles.
  */
-function auditIsolation(runningEntries = []) {
-  const roots = runningEntries.map((item) => ({
-    id: item.id,
-    root: item.root || item.profileDirectory,
-    port: item.port,
-    pid: item.pid,
-  }));
+function auditIsolation(runningEntries = [], profileDataRoot = null) {
+  const roots = runningEntries.map((item) => {
+    const explicit = item?.root || item?.profileDirectory || null;
+    const derived = (!explicit && profileDataRoot && item?.id)
+      ? path.join(profileDataRoot, assertProfileId(item.id))
+      : null;
+    return {
+      id: item.id,
+      root: explicit || derived,
+      port: item.port,
+      pid: item.pid,
+    };
+  });
   const issues = [];
   const rootSet = new Map();
   const portSet = new Map();
@@ -857,7 +871,8 @@ function auditIsolation(runningEntries = []) {
   }
 
   return {
-    ok: issues.filter((i) => i.level === 'critical').length === 0,
+    ok: issues.filter((i) => i.level === 'critical' || i.level === 'error').length === 0
+      && (roots.length === 0 || rootSet.size === roots.length),
     count: roots.length,
     distinctRoots: rootSet.size,
     distinctPorts: portSet.size,

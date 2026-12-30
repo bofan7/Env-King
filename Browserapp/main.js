@@ -1898,16 +1898,22 @@ app.whenReady().then(async () => {
   registerTrustedIpc('kernel:check-update', async (_event, opts) => engine.checkKernelUpdate(opts || {}));
   registerTrustedIpc('kernel:set-custom', async (_event, binaryPath, opts) => engine.setCustomKernel(String(binaryPath || ''), opts || {}));
   registerTrustedIpc('kernel:policy', async (_event, policy) => engine.setKernelPolicy(policy || {}));
-  registerTrustedIpc('kernel:choose-custom', async () => {
+  registerTrustedIpc('kernel:choose-custom', async (_event, opts = {}) => {
+    const providerId = ['chrome-stable', 'chrome-for-testing', 'chromium'].includes(String(opts?.providerId || '').toLowerCase())
+      ? String(opts.providerId).toLowerCase()
+      : 'chromium';
     const result = await dialog.showOpenDialog({
-      title: '选择独立 Chromium / Chrome 可执行文件',
+      title: providerId === 'chrome-for-testing' ? '选择 Google Chrome for Testing 可执行文件' : '选择独立 Chromium / Chrome 可执行文件',
       properties: ['openFile'],
       filters: process.platform === 'win32'
         ? [{ name: 'Executable', extensions: ['exe'] }]
         : [{ name: 'All', extensions: ['*'] }],
     });
     if (result.canceled || !result.filePaths[0]) return { canceled: true };
-    const kernel = await engine.setCustomKernel(result.filePaths[0]);
+    const kernel = await engine.setCustomKernel(result.filePaths[0], {
+      providerId,
+      userBuilt: opts?.userBuilt !== undefined ? Boolean(opts.userBuilt) : providerId === 'chromium',
+    });
     return { canceled: false, kernel };
   });
   registerTrustedIpc('system:get-storage', () => ({ profileRoot: engine.getProfileDataRoot(), defaultProfileRoot: defaultProfileDataRoot, running: engine.running.size }));
@@ -2026,7 +2032,7 @@ app.whenReady().then(async () => {
   registerTrustedIpc('profiles:storage-stats', (_event, id) => engine.getProfileStorageStats(id));
   registerTrustedIpc('profiles:clear-site-data', (_event, payload) => engine.clearProfileSiteData(payload?.profileId, payload?.scope));
   registerTrustedIpc('profiles:set-login-status', (_event, payload) => engine.setProfileLoginStatus(payload?.profileId, payload || {}));
-  registerTrustedIpc('profiles:open-oauth', (_event, payload) => engine.openOAuthUrlInProfile(payload?.profileId, payload?.url, payload?.options || {}));
+  registerTrustedIpc('profiles:open-oauth', (_event, payload) => engine.openOAuthUrlInProfile(payload?.profileId, payload?.url, { ...(payload?.options || {}), allowInsecureHttp: false }));
 
   const diagHistoryStore = new DiagnosticHistoryStore(userDataRoot);
   registerTrustedIpc('diagnostics:run', async (_event, payload = {}) => {

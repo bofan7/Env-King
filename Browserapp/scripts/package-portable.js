@@ -85,10 +85,10 @@ function isPackagingExcluded(entryName, fullPath = "") {
   ) {
     return true;
   }
-  if (lower.endsWith(".pyc") || lower.endsWith(".pyo")) {
+  if (lower.endsWith(".pyc") || lower.endsWith(".pyo") || lower.endsWith(".ps1")) {
     return true;
   }
-  if (lower.endsWith("-selftest.js") || lower.endsWith("-selftest.mjs") || lower === "phase1-gui-e2e.js" || lower === "phase1-perf-benchmark.js") {
+  if (lower.endsWith("-selftest.js") || lower.endsWith("-selftest.mjs") || /^phase\d+-.+\.js$/i.test(lower) || lower.startsWith("run-phase")) {
     return true;
   }
 

@@ -15,7 +15,7 @@ contextBridge.exposeInMainWorld('ops', Object.freeze({
   kernelCheckUpdate: (opts) => ipcRenderer.invoke('kernel:check-update', opts || {}),
   kernelSetCustom: (path, opts) => ipcRenderer.invoke('kernel:set-custom', path, opts || {}),
   kernelPolicy: (policy) => ipcRenderer.invoke('kernel:policy', policy),
-  kernelChooseCustom: () => ipcRenderer.invoke('kernel:choose-custom'),
+  kernelChooseCustom: (opts) => ipcRenderer.invoke('kernel:choose-custom', opts || {}),
   getProfileStorage: () => ipcRenderer.invoke('system:get-storage'),
   chooseProfileStorage: () => ipcRenderer.invoke('system:choose-storage'),
   resetProfileStorage: () => ipcRenderer.invoke('system:reset-storage'),

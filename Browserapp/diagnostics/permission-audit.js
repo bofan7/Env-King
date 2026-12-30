@@ -202,14 +202,20 @@ function classifyDiagnosticsFindings(probe, storageIsolation, networkDiag, meta 
   }
 
   if (storageIsolation) {
-    const dirOk = storageIsolation.isolatedDirectory;
-    const lockOk = !storageIsolation.lockState?.alive || storageIsolation.lockState?.status === '正常';
+    const dirOk = Boolean(storageIsolation.isolatedDirectory)
+      && (!Array.isArray(storageIsolation.isolationIssues) || storageIsolation.isolationIssues.length === 0);
+    const lockRawStatus = storageIsolation.lockState?.status || '正常';
+    const lockBroken = lockRawStatus === '隔离异常';
+    const lockOk = !lockBroken && (lockRawStatus === '正常' || (lockRawStatus === '信息可见' && storageIsolation.lockState?.alive));
+    const isoStatus = (dirOk && lockOk)
+      ? DIAG_STATES.OK
+      : (lockBroken || (storageIsolation.isolationIssues?.length > 0) ? DIAG_STATES.RISK : DIAG_STATES.UNVERIFIED);
     items.push(buildEvidenceItem({
       category: '目录隔离',
       key: 'isolation',
       label: '环境目录与互斥锁隔离',
-      value: `目录唯一=${dirOk}, 锁状态=${storageIsolation.lockState?.status || '正常'}`,
-      status: dirOk && lockOk ? DIAG_STATES.OK : DIAG_STATES.RISK,
+      value: `目录唯一=${dirOk}, 锁状态=${lockRawStatus}`,
+      status: isoStatus,
       detail: storageIsolation.isolationIssues?.join('; ') || '',
       source: 'filesystem-isolation-audit',
       sourceKind: 'profile-config',
@@ -219,17 +225,35 @@ function classifyDiagnosticsFindings(probe, storageIsolation, networkDiag, meta 
   }
 
   if (networkDiag) {
+    const dnsOk = networkDiag.localDns?.resolved === true;
+    const dnsFailed = networkDiag.localDns?.resolved === false;
+    const extTested = Boolean(networkDiag.externalIp?.tested);
+    const extValid = Boolean(extTested && networkDiag.externalIp?.ip);
+    const extFailed = Boolean(extTested && !networkDiag.externalIp?.ip);
+    const proxyFailed = Boolean(networkDiag.proxyTcpReachability?.tested && networkDiag.proxyTcpReachability?.ok === false);
+    let netStatus = DIAG_STATES.OK;
+    if (dnsFailed || extFailed) {
+      netStatus = DIAG_STATES.UNVERIFIED;
+    } else if (proxyFailed) {
+      netStatus = DIAG_STATES.RISK;
+    } else if (extValid) {
+      netStatus = DIAG_STATES.VISIBLE;
+    } else if (!dnsOk) {
+      netStatus = DIAG_STATES.UNVERIFIED;
+    }
     items.push(buildEvidenceItem({
       category: '网络隐私',
       key: 'dns_external',
       label: '宿主 DNS 与管理器外部 IP 检查',
-      value: `宿主DNS=${networkDiag.localDns?.status}, 管理器IP=${networkDiag.externalIp?.ip || networkDiag.externalIp?.status}`,
-      status: networkDiag.externalIp?.tested ? DIAG_STATES.VISIBLE : DIAG_STATES.OK,
-      detail: networkDiag.externalIp?.note || '',
+      value: `宿主DNS=${networkDiag.localDns?.status}${dnsFailed ? ' (失败)' : ''}, 管理器IP=${networkDiag.externalIp?.ip || networkDiag.externalIp?.status}`,
+      status: netStatus,
+      detail: networkDiag.externalIp?.error
+        ? `${networkDiag.externalIp.note || ''} (${networkDiag.externalIp.error})`.trim()
+        : (networkDiag.localDns?.error ? `DNS错误: ${networkDiag.localDns.error}` : (networkDiag.externalIp?.note || '')),
       source: networkDiag.externalIp?.source || 'manager-node-process',
       sourceKind: 'manager-process',
       executionEnvironment: 'Node.js Manager Process',
-      usesExternalNetwork: Boolean(networkDiag.externalIp?.tested),
+      usesExternalNetwork: extTested,
       trustScope: 'manager-process-only',
       limitations: '管理器进程测得的 DNS/IP 仅反映宿主机或管理器自身，不能替代目标隔离浏览器工作区的真实代理出口。',
     }));
@@ -495,13 +519,18 @@ async function runRealProfileDiagnosticCapture(options = {}) {
       serverClosed = true;
       await new Promise((resolve) => server.close(resolve)).catch(() => {});
     }
-    if (profileLock && !useTemporaryDir) {
-      await releaseProfileLock(profileRoot, profileLock).catch((err) => {
-        if (!cleanupError) cleanupError = err;
-      });
-    }
-    if (tempDiagParent) {
-      await fsp.rm(tempDiagParent, { recursive: true, force: true }).catch(() => {});
+    if (!cleanupError) {
+      if (profileLock && !useTemporaryDir) {
+        await releaseProfileLock(profileRoot, profileLock).catch((err) => {
+          cleanupError = err;
+        });
+      }
+      if (tempDiagParent) {
+        await fsp.rm(tempDiagParent, { recursive: true, force: true }).catch(() => {});
+      }
+    } else {
+      cleanupError.lockRetained = Boolean(profileLock && !useTemporaryDir);
+      cleanupError.retainedDir = effectiveUserDataDir;
     }
   }
 

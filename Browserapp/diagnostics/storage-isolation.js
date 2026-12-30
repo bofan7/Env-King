@@ -42,13 +42,39 @@ async function inspectProfileStorageIsolation(options = {}) {
     }
   }
 
-  let isolationAudit = { ok: true, issues: [] };
+  let rootReadable = false;
+  if (root && fs.existsSync(root)) {
+    try {
+      fs.accessSync(root, fs.constants.R_OK);
+      rootReadable = true;
+    } catch (_) {
+      rootReadable = false;
+    }
+  }
+
+  let isolationAudit = { ok: false, count: 0, distinctRoots: 0, distinctPorts: 0, issues: [] };
   if (profileDataRoot && allProfiles.length) {
     try {
-      isolationAudit = await auditIsolation(allProfiles, profileDataRoot);
+      const entries = allProfiles.map((p) => ({
+        id: p.id,
+        root: p.root || p.profileDirectory || (p.id ? path.join(profileDataRoot, String(p.id)) : null),
+      }));
+      isolationAudit = auditIsolation(entries, profileDataRoot);
     } catch (err) {
-      isolationAudit = { ok: false, issues: [String(err?.message || err)] };
+      isolationAudit = { ok: false, count: allProfiles.length, distinctRoots: 0, distinctPorts: 0, issues: [String(err?.message || err)] };
     }
+  } else if (root && profileId) {
+    isolationAudit = auditIsolation([{ id: profileId, root }]);
+  } else {
+    isolationAudit = { ok: false, count: 0, distinctRoots: 0, distinctPorts: 0, issues: ['缺少工作区根目录，无法核验隔离'] };
+  }
+
+  const issueMessages = (Array.isArray(isolationAudit.issues) ? isolationAudit.issues : [])
+    .map((iss) => (typeof iss === 'string' ? iss : `${iss.id || ''}: ${iss.message || ''}`.trim()));
+  if (root && !fs.existsSync(root)) {
+    issueMessages.push('工作区用户目录尚未创建或不存在');
+  } else if (root && !rootReadable) {
+    issueMessages.push('工作区用户目录不可读取');
   }
 
   const storageStats = root ? await getProfileStorageStats(root) : null;
@@ -58,11 +84,27 @@ async function inspectProfileStorageIsolation(options = {}) {
   const localStorageExists = Boolean(def && fs.existsSync(path.join(def, 'Local Storage')));
   const indexedDbExists = Boolean(def && fs.existsSync(path.join(def, 'IndexedDB')));
 
+  const isolatedDirectory = Boolean(
+    root
+    && fs.existsSync(root)
+    && rootReadable
+    && isolationAudit.ok
+    && isolationAudit.distinctRoots > 0
+    && issueMessages.length === 0,
+  );
+
   return {
     profileId,
     root,
-    isolatedDirectory: Boolean(root && isolationAudit.ok),
-    isolationIssues: Array.isArray(isolationAudit.issues) ? isolationAudit.issues : [],
+    rootExists: Boolean(root && fs.existsSync(root)),
+    rootReadable,
+    isolatedDirectory,
+    auditSummary: {
+      ok: isolationAudit.ok,
+      count: isolationAudit.count || 0,
+      distinctRoots: isolationAudit.distinctRoots || 0,
+    },
+    isolationIssues: issueMessages,
     lockState,
     storageStats,
     artifacts: {

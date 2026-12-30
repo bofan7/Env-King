@@ -133,17 +133,16 @@
       btnResetAuth.type = 'button';
       btnResetAuth.addEventListener('click', async () => {
         try {
-          const resCookies = await window.ops.clearProfileSiteData(profile.id, 'cookies');
-          const stats = await window.ops.clearProfileSiteData(profile.id, 'storage');
-          if (resCookies?.success) {
-            profile.loginStatus = resCookies.userConfirmedLoginStatus || 'unknown';
+          const res = await window.ops.clearProfileSiteData(profile.id, 'cookies+storage');
+          if (res?.success) {
+            profile.loginStatus = res.userConfirmedLoginStatus || 'unknown';
             sel.value = profile.loginStatus;
+            trDisk.textContent = formatBytes(res.totalBytes);
+            toast(tx(`本地会话数据已清除（服务端登录状态未知），当前占用 ${formatBytes(res.totalBytes)}`));
+          } else {
+            const failDetail = (res?.failedTargets || []).map((f) => f.message).filter(Boolean).slice(0, 2).join('；');
+            toast(tx(res?.note || (failDetail ? `部分清理失败：${failDetail}` : '部分清理失败，请先关闭相关占用进程')));
           }
-          toast(
-            resCookies?.success && stats?.success
-              ? tx(`本地会话数据已清除（服务端登录状态未知），当前占用 ${formatBytes(stats.totalBytes)}`)
-              : tx(resCookies?.note || stats?.note || '部分清理失败，请先关闭相关占用进程'),
-          );
           if (typeof invalidateAndRefreshProfiles === 'function') invalidateAndRefreshProfiles();
         } catch (err) {
           toast(err.message);
@@ -164,8 +163,9 @@
     if (!url) return toast(tx('请输入有效的 HTTP / HTTPS 授权链接'));
     try {
       const res = await window.ops.openOAuthUrl(profileId, url);
-      toast(tx(`已在指定工作区打开授权链接 (${res.redactedUrl})`));
-      log('OAuth', `Profile=${profileId} Url=${res.redactedUrl}`);
+      const displayTarget = res.safeOriginPath || res.redactedUrl;
+      toast(tx(`已在指定工作区打开授权链接 (${displayTarget})`));
+      log('OAuth', `Profile=${profileId} Target=${displayTarget}`);
       if (urlInput) urlInput.value = '';
       if (typeof renderProfiles === 'function') renderProfiles();
     } catch (err) {

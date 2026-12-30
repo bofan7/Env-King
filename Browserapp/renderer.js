@@ -984,7 +984,11 @@ function buildEnvBrowserCell(profile) {
     ? 'Edge'
     : (engineId === 'chrome-for-testing'
       ? 'Chrome for Testing'
-      : (engineId === 'chromium' ? 'Chromium' : 'Google Chrome'));
+      : (engineId === 'chromium'
+        ? 'Chromium'
+        : (engineId === 'chrome-stable'
+          ? 'Google Chrome'
+          : (rawBrowser && rawBrowser !== '默认标准内核' ? rawBrowser : '默认标准内核'))));
   // Prefer a version the profile actually reports; otherwise the installed verified browser. Never invent one.
   const versionMatch = rawBrowser.match(/\b(?:Chrome|Chromium|Edge)\/(\d+[\.\d]*)/i)
     || String(profile.kernelVersion || '').match(/(\d+(?:\.\d+)*)/)
@@ -2369,7 +2373,11 @@ function editorDraft(strict = true) {
     number: current.number,
     name: displayProfileNumber(current),
     title: ($('#editor-title')?.value || '').trim(),
-    browser: 'Google Chrome',
+    browser: current.browser || '默认标准内核',
+    ...(current.browserEngineId ? { browserEngineId: current.browserEngineId } : {}),
+    ...(current.browserExecutablePath ? { browserExecutablePath: current.browserExecutablePath } : {}),
+    ...(current.expectedSha256 ? { expectedSha256: current.expectedSha256 } : {}),
+    ...(current.migrationId ? { migrationId: current.migrationId, migratedFromId: current.migratedFromId, migrationGeneration: current.migrationGeneration, migratedAt: current.migratedAt } : {}),
     os: $('#editor-os')?.value || current.os || 'Windows',
     userAgent: ($('#editor-user-agent')?.value || '').trim(),
     chromeMajor: (() => {
@@ -5531,7 +5539,8 @@ $('#profile-form').addEventListener('submit', async (event) => {
     id: createInternalProfileId(number),
     number,
     name: String(number),
-    browser: data.get('browser') || template?.browser || 'Google Chrome',
+    browser: data.get('browser') || template?.browser || '默认标准内核',
+    ...(template?.browserEngineId ? { browserEngineId: template.browserEngineId } : {}),
     language: data.get('language') || template?.language || 'en-US',
     networkMode: isDirectProxy(proxy) ? 'direct' : 'proxy',
     proxy,
@@ -5765,15 +5774,23 @@ document.getElementById('editor-clear-cache-cookie')?.addEventListener('click', 
     tone: 'danger',
   })) return;
   try {
-    await window.ops.clearProfileCacheCookies(editingProfileId);
+    const clearRes = await window.ops.clearProfileCacheCookies(editingProfileId);
+    if (clearRes && clearRes.success === false) {
+      throw new Error(clearRes.note || tx('部分数据清理失败，请先关闭占用窗口后重试'));
+    }
     editorSet('#editor-cookies', '');
     const idx = ui.profiles.findIndex((p) => p.id === editingProfileId);
     if (idx >= 0) {
-      ui.profiles[idx] = { ...ui.profiles[idx], cookies: '', updatedAt: new Date().toISOString() };
+      ui.profiles[idx] = {
+        ...ui.profiles[idx],
+        cookies: '',
+        loginStatus: clearRes?.userConfirmedLoginStatus || 'unknown',
+        updatedAt: new Date().toISOString(),
+      };
       save();
       invalidateViewCache('profiles');
     }
-    toast(tx('缓存及 Cookie 已清除'));
+    toast(tx('缓存及 Cookie 已清除（服务端登录状态未知）'));
   } catch (error) { toast(error.message); }
 });
 $('#profile-editor-form').addEventListener('submit', async (event) => {
@@ -5915,7 +5932,8 @@ $('#batch-add-form').addEventListener('submit', async (event) => {
       number,
       name: String(number),
       title: '',
-      browser: 'Google Chrome',
+      browser: templatePreferences?.browser || '默认标准内核',
+      ...(templatePreferences?.browserEngineId ? { browserEngineId: templatePreferences.browserEngineId } : {}),
       language,
       networkMode: proxies.length ? 'proxy' : 'direct',
       proxy: proxies.length ? proxies[created.length] : 'Direct',

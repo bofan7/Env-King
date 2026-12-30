@@ -85,9 +85,12 @@
           btnCfg.type = 'button';
           btnCfg.addEventListener('click', async () => {
             try {
-              const res = await window.ops.kernelChooseCustom();
+              const res = await window.ops.kernelChooseCustom({
+                providerId: p.providerId,
+                userBuilt: p.providerId === 'chromium',
+              });
               if (!res?.canceled) {
-                toast(tx('已完成内核校验并保存'));
+                toast(tx(`已完成 ${p.displayName} 校验并保存（未在当前宿主机自动真机实测）`));
                 await refreshKernelsMatrix();
               }
             } catch (err) {
@@ -120,10 +123,22 @@
     }
   }
 
-  function populateDiagProfileSelects() {
+  async function populateDiagProfileSelects() {
     const sel = $('#diag-profile-select');
     const compareSel = $('#diag-compare-profile-select');
-    const profiles = (app.ui?.profiles || []).filter((p) => !p.trashed);
+    let profiles = [];
+    if (typeof window.ops?.queryProfiles === 'function') {
+      try {
+        const res = await window.ops.queryProfiles({ page: 1, pageSize: 200, trashed: false });
+        if (Array.isArray(res?.rows)) profiles = res.rows;
+      } catch (_) {}
+    }
+    if (!profiles.length && Array.isArray(app.engineProfiles) && app.engineProfiles.length) {
+      profiles = app.engineProfiles.filter((p) => !p.trashed);
+    }
+    if (!profiles.length) {
+      profiles = (app.ui?.profiles || []).filter((p) => !p.trashed);
+    }
     for (const s of [sel, compareSel]) {
       if (!s) continue;
       const prev = s.value;
@@ -133,6 +148,7 @@
         s.append(new Option(`${p.name || p.id}`, p.id));
       }
       if (prev && [...s.options].some((o) => o.value === prev)) s.value = prev;
+      else if (s === sel && s.options.length) s.value = s.options[0].value;
       app.syncThemedSelects?.(s.parentElement || s);
     }
   }
@@ -196,7 +212,7 @@
   }
 
   async function refreshDiagnosticsView() {
-    populateDiagProfileSelects();
+    await populateDiagProfileSelects();
     const id = $('#diag-profile-select')?.value;
     if (id) await refreshDiagnosticsHistory(id);
   }
@@ -256,12 +272,22 @@
       const detected = await window.ops.migrationDetect();
       if (detectedEl) {
         detectedEl.textContent = detected.length
-          ? detected.map((d) => `${d.dir} (JSON=${d.jsonProfileCount})`).join(' | ')
+          ? detected.map((d) => `${d.dir} (SQLite=${d.sqliteProfileCount || 0}, JSON=${d.jsonProfileCount || 0})`).join(' | ')
           : tx('未检测到旧版 OpenBrowser 用户数据目录');
       }
       if (listEl) {
         listEl.replaceChildren();
         const history = await window.ops.migrationList();
+        const phaseLabels = {
+          prepared: '已准备',
+          copying: '复制中',
+          committing: '提交中',
+          completed: '已完成',
+          rolling_back: '回滚中',
+          rolled_back: '已回滚',
+          partial: '部分完成/需恢复',
+          failed: '失败',
+        };
         for (const m of history) {
           const li = document.createElement('li');
           li.style.display = 'flex';
@@ -269,22 +295,43 @@
           li.style.alignItems = 'center';
           li.style.gap = '8px';
           li.style.padding = '4px 0';
-          li.append(element('span', 'mono-muted', `${m.migrationId} · ${m.migratedIds?.length || 0} 环境 · ${m.rolledBack ? '已回滚' : '有效'}`));
-          if (!m.rolledBack) {
+          const phaseText = phaseLabels[m.phase] || m.phase || (m.rolledBack ? '已回滚' : '有效');
+          li.append(element('span', 'mono-muted', `${m.migrationId} · ${m.migratedIds?.length || 0} 环境 · ${phaseText}`));
+          if (!(m.rolledBack && m.phase === 'rolled_back')) {
             const btnRb = element('button', 'outline mini', tx('回滚'));
             btnRb.type = 'button';
             btnRb.addEventListener('click', async () => {
               try {
                 const preview = await window.ops.migrationPreviewRollback?.(m.migrationId);
-                if (preview?.warnings?.length) {
-                  toast(preview.warnings.join(' · '));
+                const affected = (preview?.affectedProfiles || []).map((p) => (
+                  `${p.profileId}${p.newUserFilesCount ? ` (新增 ${p.newUserFilesCount} 个用户文件)` : ''}`
+                )).join('、') || m.migrationId;
+                const warningLines = (preview?.warnings || []).length
+                  ? `\n风险提示：${preview.warnings.join('；')}`
+                  : '';
+                const confirmFn = window.OpenBrowserApp?.confirmAction || window.confirmAction;
+                if (typeof confirmFn !== 'function') {
+                  toast(tx('确认弹窗服务不可用，已取消回滚'));
+                  return;
                 }
-                const res = await window.ops.migrationRollback(m.migrationId);
+                const confirmed = await confirmFn({
+                  title: tx('确认回滚旧版迁移'),
+                  message: tx(`受影响环境：${affected}\n暂存恢复目录：${preview?.trashRoot || 'migration-trash'}\n状态：${phaseText}${warningLines}\n\n确认执行安全回滚吗？原旧版源目录不会被修改。`),
+                  confirmLabel: tx('确认回滚'),
+                  cancelLabel: tx('取消'),
+                  tone: 'danger',
+                });
+                if (!confirmed) {
+                  toast(tx('已取消回滚操作'));
+                  return;
+                }
+                await window.ops.migrationRollback(m.migrationId);
                 toast(tx(`已回滚迁移 ${m.migrationId}（目录已移至可恢复暂存区）`));
                 await refreshMigrationStatus();
                 app.invalidateAndRefreshProfiles?.();
               } catch (err) {
                 toast(err.message);
+                await refreshMigrationStatus();
               }
             });
             li.append(btnRb);

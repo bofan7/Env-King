@@ -13,6 +13,7 @@ const {
   normalizeLoginStatus,
   accountIdentityKey,
   findConflictingRunningAccount,
+  assertAccountBindingMutable,
   validateOAuthUrl,
   getProfileStorageStats,
 } = require('./engine/account-manager');
@@ -97,7 +98,7 @@ if (!userAgentModule.__navigatorProtoHardened) {
   }
 }
 const { buildUaProfile, cdpUserAgentOverride, buildAcceptLanguageHeader } = require('./automation/user-agent');
-const { sanitizeUrlForLog } = require('./automation/log-sanitizer');
+const { sanitizeUrlForLog, safeUrlOriginPath } = require('./automation/log-sanitizer');
 const { getPlatformFontPayload } = require('./automation/query-local-font-blob-gate');
 const { CookieRobot } = require('./automation/cookie-robot');
 
@@ -2188,6 +2189,25 @@ class BrowserEngine {
         const incomingIds = new Set();
         const changedAssignments = new Set();
         for (const value of values) {
+          const incomingSanitized = this.sanitizeProfile(value);
+          if (this.running.has(incomingSanitized.id) || this.starting.has(incomingSanitized.id) || this.stopping.has(incomingSanitized.id)) {
+            const liveConflict = findConflictingRunningAccount(this.running, this.starting, this.profiles, incomingSanitized, {
+              stoppingMap: this.stopping,
+              reservedMap: this._activeAccountReservations,
+            });
+            if (liveConflict) {
+              const err = new Error(`账号「${liveConflict.conflictingAccountAlias || liveConflict.accountKey}」已在其他运行中环境使用，拒绝冲突绑定`);
+              err.code = 'ACCOUNT_CONFLICT_RUNNING';
+              err.conflict = liveConflict;
+              throw err;
+            }
+          }
+          assertAccountBindingMutable(incomingSanitized.id, profilesBefore.get(incomingSanitized.id), incomingSanitized, {
+            running: this.running,
+            starting: this.starting,
+            stopping: this.stopping,
+            reserved: this._activeAccountReservations,
+          });
           const { merged, assignmentsChanged } = this._processProfileIncoming(value, globallyEnabled);
           incomingIds.add(merged.id);
           if (assignmentsChanged) changedAssignments.add(merged.id);
@@ -2255,7 +2275,7 @@ class BrowserEngine {
         }
         const result = this._processProfileIncoming(value);
         merged = result.merged;
-        if (this.running.has(merged.id) || this.starting.has(merged.id)) {
+        if (this.running.has(merged.id) || this.starting.has(merged.id) || this.stopping.has(merged.id)) {
           const liveConflict = findConflictingRunningAccount(this.running, this.starting, this.profiles, merged, {
             stoppingMap: this.stopping,
             reservedMap: this._activeAccountReservations,
@@ -2269,6 +2289,12 @@ class BrowserEngine {
             throw err;
           }
         }
+        assertAccountBindingMutable(merged.id, profilesBefore.get(merged.id), merged, {
+          running: this.running,
+          starting: this.starting,
+          stopping: this.stopping,
+          reserved: this._activeAccountReservations,
+        });
         if (this.usingSqlite && this.sqliteStore) {
           const assignments = result.assignmentsChanged
             ? [[merged.id, this.assignments.get(merged.id) || []]]
@@ -2420,6 +2446,12 @@ class BrowserEngine {
 
         profile.updatedAt = nowIso;
         const sanitized = this.sanitizeProfile(profile);
+        assertAccountBindingMutable(id, existing, sanitized, {
+          running: this.running,
+          starting: this.starting,
+          stopping: this.stopping,
+          reserved: this._activeAccountReservations,
+        });
         this.profiles.set(id, sanitized);
         updatedList.push(sanitized);
       }
@@ -2670,9 +2702,12 @@ class BrowserEngine {
           message: `已拒绝环境配置中的旧版或第三方定制内核路径 (${profile.browserExecutablePath})。`,
         };
       }
-      const verifyTargetId = requestedId || 'chromium';
+      const verifyTargetId = requestedId || this.kernelManager?.meta?.source || 'chromium';
+      const provCfg = this.kernelManager?.meta?.providers?.[verifyTargetId] || null;
+      const expectedSha256 = profile.expectedSha256 || provCfg?.trustedExpectedSha256 || null;
       const customVerification = this.kernelManager.verifyCustomExecutableSync(profile.browserExecutablePath, {
         providerId: verifyTargetId,
+        expectedSha256,
         userBuilt: verifyTargetId === 'chromium',
       });
       if (!customVerification.ok) {
@@ -2692,6 +2727,7 @@ class BrowserEngine {
           version: customVerification.version || 'unknown',
           independent: true,
           verified: true,
+          expectedSha256,
           verification: customVerification,
           capabilities: this.kernelManager.getProvider(verifyTargetId).getCapabilities(),
         },
@@ -2831,30 +2867,12 @@ class BrowserEngine {
     }
   }
 
-  /** Clear cache + cookies on disk for a stopped profile. */
+  /**
+   * Clear cache + cookies on disk for a stopped profile.
+   * Delegates to unified, locked, verified clearProfileSiteData('cache+cookies').
+   */
   async clearProfileCacheAndCookies(profileId) {
-    const id = assertProfileId(profileId);
-    if (this.running.has(id) || this.starting.has(id) || this.stopping.has(id)) throw new Error('请先关闭窗口再清除缓存及 Cookie');
-    const root = this.profileRoot(id);
-    await this.clearProfileCache(root);
-    const base = path.join(root, 'Default');
-    for (const name of [
-      path.join('Network', 'Cookies'),
-      path.join('Network', 'Cookies-journal'),
-      'Cookies',
-      'Cookies-journal',
-    ]) {
-      const target = await assertSafeProfileChild(root, path.join(base, name));
-      await fsp.rm(target, { recursive: true, force: true }).catch(() => {});
-    }
-    const profile = this.profiles.get(id);
-    if (profile) {
-      profile.cookies = '';
-      profile.updatedAt = new Date().toISOString();
-      this.profiles.set(id, profile);
-      await this.persist().catch(() => {});
-    }
-    return { success: true, id };
+    return this.clearProfileSiteData(profileId, 'cache+cookies');
   }
 
   /** Compute disk breakdown for a workspace (non-sensitive sizes only). */
@@ -2901,10 +2919,12 @@ class BrowserEngine {
     const profile = this.getProfile(id) || this.profiles.get(id);
     if (!profile) throw new Error(`Profile not found: ${id}`);
     const validated = validateOAuthUrl(rawUrl, options);
+    const safeOriginPath = safeUrlOriginPath(validated.url);
     this.emit({
       type: 'oauth-launch',
       id,
       redactedUrl: validated.redactedUrl,
+      safeOriginPath,
       host: validated.host,
       transient: true,
       at: new Date().toISOString(),
@@ -2923,13 +2943,17 @@ class BrowserEngine {
         if (err?.code) wrapped.code = err.code;
         throw wrapped;
       }
-      return { success: true, id, launchedNewWindow: true, transient: true, persistedUrl: false, redactedUrl: validated.redactedUrl };
+      return { success: true, id, launchedNewWindow: true, transient: true, persistedUrl: false, redactedUrl: validated.redactedUrl, safeOriginPath };
     }
     if (item.controlMode === 'advanced' && item.port) {
       try {
         await cdp.openUrl(item.port, validated.url);
-        return { success: true, id, launchedNewWindow: false, mode: 'cdp', transient: true, persistedUrl: false, redactedUrl: validated.redactedUrl };
-      } catch (_) {}
+        return { success: true, id, launchedNewWindow: false, mode: 'cdp', transient: true, persistedUrl: false, redactedUrl: validated.redactedUrl, safeOriginPath };
+      } catch (cdpErr) {
+        if (options.requireCdp === true) {
+          throw new Error(sanitizeUrlForLog(String(cdpErr?.message || cdpErr)));
+        }
+      }
     }
     // Standard mode (or CDP unavailable): pass the URL transiently to the exact same verified binary with same --user-data-dir.
     const browser = item.browser || this.chooseBrowser(profile);
@@ -2937,13 +2961,16 @@ class BrowserEngine {
       executablePath: browser.path,
     });
     const headless = /^(1|true|new)$/i.test(String(process.env.OPENBROWSER_HEADLESS || '').trim());
-    await activeProvider.launch({
+    const launched = await activeProvider.launch({
       executablePath: item.launchBinary || browser.path,
       args: [`--user-data-dir=${item.root}`, validated.url],
       windowsHide: headless,
       stdio: ['ignore', 'ignore', 'ignore'],
     });
-    return { success: true, id, launchedNewWindow: false, mode: 'standard-args', transient: true, persistedUrl: false, redactedUrl: validated.redactedUrl };
+    if (!launched?.child?.pid) {
+      throw new Error('OAuth 临时导航窗口启动失败：未获得浏览器进程句柄');
+    }
+    return { success: true, id, launchedNewWindow: false, mode: 'standard-args', transient: true, persistedUrl: false, redactedUrl: validated.redactedUrl, safeOriginPath };
   }
 
   /**
@@ -4780,18 +4807,12 @@ class BrowserEngine {
         if (!helperDrain.known || helperDrain.pids.length) {
           try {
             const remaining = scanProcessesUsingProfile(item.root);
-            if (remaining?.records?.length) {
-              for (const rec of remaining.records) {
-                if (rec?.pid && rec.pid !== process.pid) {
-                  await killProcessTree(rec.pid, {
-                    force: true,
-                    expectedExecutables: helperOpts.expectedExecutables,
-                    expectedCreationTimeMs: rec.creationTimeMs || null,
-                    requireCreationTime: true,
-                    requireUserDataDir: false,
-                  }).catch(() => {});
-                }
-              }
+            if (remaining?.pids?.length) {
+              await isolation.terminateProcessIds?.(remaining.pids, {
+                ...helperOpts,
+                profileRoot: item.root,
+                records: remaining.records || [],
+              });
             }
           } catch (_) {}
           helperDrain = await this.drainProfileHelpers(item.root, helperOpts);
@@ -5313,33 +5334,19 @@ class BrowserEngine {
         let childDead = afterStop.child
           ? isChildExited(afterStop.child)
           : (numericPid > 0 ? !isPidAlive(numericPid) : true);
-        let helpers = scanProcessesUsingProfile(afterStop.root || '').pids;
-        if (!childDead || helpers.length) {
-          if (!childDead && numericPid > 0) {
-            await killProcessTree(numericPid, managedBrowserKillOptions(afterStop, afterStop.root)).catch(() => {});
-          }
-          for (const helperPid of helpers) {
-            if (helperPid && helperPid !== process.pid) {
-              await killProcessTree(helperPid, { force: true }).catch(() => {});
-            }
-          }
-          childDead = afterStop.child
-            ? isChildExited(afterStop.child)
-            : (numericPid > 0 ? !isPidAlive(numericPid) : true);
-          helpers = scanProcessesUsingProfile(afterStop.root || '').pids;
-          if (!childDead || helpers.length) {
-            if (numericPid > 0 && isPidAlive(numericPid)) {
-              try { process.kill(numericPid, 'SIGKILL'); } catch (_) {}
-            }
-            for (const helperPid of helpers) {
-              try { if (helperPid !== process.pid) process.kill(helperPid, 'SIGKILL'); } catch (_) {}
-            }
-          }
+        const helperDrainOpts = {
+          expectedExecutables: [afterStop.launchBinary || afterStop.browser?.path].filter(Boolean),
+          minCreationTimeMs: afterStop.processCreationTimeMs || null,
+        };
+        if (!childDead && numericPid > 0) {
+          await killProcessTree(numericPid, managedBrowserKillOptions(afterStop, afterStop.root)).catch(() => {});
+        }
+        if (afterStop.root) {
+          await this.drainProfileHelpers(afterStop.root, helperDrainOpts);
         }
         childDead = afterStop.child
           ? isChildExited(afterStop.child)
           : (numericPid > 0 ? !isPidAlive(numericPid) : true);
-        helpers = scanProcessesUsingProfile(afterStop.root || '').pids;
         if (!childDead) {
           throw afterStop.cleanupError || Object.assign(
             new Error(`Browser environment ${id} is still stopping; child exit has not been confirmed`),
@@ -5951,7 +5958,7 @@ class BrowserEngine {
     }
     if (controlMode === 'advanced' && connection) {
       item.startupExtensionGuard = this.suppressStartupExtensionPages(connection, reconciled.installed || []).catch((error) => this.emit({ type: 'sync-error', action: 'startup-extension-pages', id: profile.id, message: error.message }));
-      if (!restoreSession && startUrl) {
+      if ((transientUrl || !restoreSession) && startUrl) {
         try {
           await this.keepDefaultTab(item.port, startUrl);
         } catch (_) {}
@@ -6106,15 +6113,20 @@ class BrowserEngine {
   }
 
   /**
-   * Selective, verified cleanup for a stopped profile: scope = 'cache' | 'cookies' | 'storage' | 'all'.
+   * Selective, verified cleanup for a stopped profile:
+   * scope = 'cache' | 'cookies' | 'storage' | 'cache+cookies' | 'cookies+storage' | 'all'
    * Placed after _start() lifecycle to keep proxy concurrency pre-check ordering invariant intact.
    */
   async clearProfileSiteData(profileId, scope = 'cache') {
     const id = assertProfileId(profileId);
-    const mode = String(scope || 'cache').trim().toLowerCase();
-    if (!['cache', 'cookies', 'storage', 'all'].includes(mode)) {
+    const mode = String(scope || 'cache').trim().toLowerCase().replace('cache-cookies', 'cache+cookies');
+    if (!['cache', 'cookies', 'storage', 'cache+cookies', 'cookies+storage', 'all'].includes(mode)) {
       throw new Error(`Unsupported cleanup scope: ${scope}`);
     }
+    const cleanCache = mode === 'cache' || mode === 'cache+cookies' || mode === 'all';
+    const cleanCookies = mode === 'cookies' || mode === 'cache+cookies' || mode === 'cookies+storage' || mode === 'all';
+    const cleanStorage = mode === 'storage' || mode === 'cookies+storage' || mode === 'all';
+
     if (this.running.has(id) || this.starting.has(id) || this.stopping.has(id) || this.diagnosing?.has(id) || this._deletingProfileIds?.has(id)) {
       throw Object.assign(new Error('请先关闭窗口或等待当前操作完成后再执行数据清理'), { code: 'PROFILE_BUSY' });
     }
@@ -6131,12 +6143,16 @@ class BrowserEngine {
       }
 
       const targets = [];
-      if (mode === 'cache' || mode === 'all') {
-        for (const rel of ['OpenBrowserCache', 'Cache', 'Code Cache', 'GPUCache', 'GrShaderCache', 'ShaderCache', path.join('Default', 'Cache'), path.join('Default', 'Code Cache'), path.join('Default', 'GPUCache')]) {
+      if (cleanCache) {
+        for (const rel of [
+          'OpenBrowserCache', 'Cache', 'Code Cache', 'GPUCache', 'GrShaderCache', 'ShaderCache',
+          path.join('Default', 'Cache'), path.join('Default', 'Code Cache'), path.join('Default', 'GPUCache'),
+          path.join('Default', 'Service Worker', 'CacheStorage'),
+        ]) {
           targets.push(await assertSafeProfileChild(root, path.join(root, rel)));
         }
       }
-      if (mode === 'cookies' || mode === 'all') {
+      if (cleanCookies) {
         for (const name of [
           path.join('Network', 'Cookies'),
           path.join('Network', 'Cookies-journal'),
@@ -6150,7 +6166,7 @@ class BrowserEngine {
           targets.push(await assertSafeProfileChild(root, path.join(base, name)));
         }
       }
-      if (mode === 'storage' || mode === 'all') {
+      if (cleanStorage) {
         for (const name of ['Local Storage', 'Session Storage', 'IndexedDB', 'Service Worker', 'Storage']) {
           targets.push(await assertSafeProfileChild(root, path.join(base, name)));
         }
@@ -6185,17 +6201,41 @@ class BrowserEngine {
         : (removedTargets.length > 0 ? 'partial' : 'failed');
 
       const profile = this.profiles.get(id);
-      if (profile && (mode === 'cookies' || mode === 'all') && failedTargets.length === 0) {
+      let persistError = null;
+      if (profile && cleanCookies && failedTargets.length === 0) {
+        const snapshot = { ...profile };
         profile.cookies = '';
         profile.loginStatus = 'unknown';
         profile.loginStatusNote = '本地 Cookie 数据已清除（第三方服务端会话状态未知）';
         profile.loginStatusUpdatedAt = new Date().toISOString();
         profile.updatedAt = profile.loginStatusUpdatedAt;
         this.profiles.set(id, profile);
-        await this.persist();
+        try {
+          await this.persist();
+        } catch (err) {
+          this.profiles.set(id, snapshot);
+          persistError = err;
+        }
       }
 
       const stats = await this.getProfileStorageStats(id);
+      if (persistError) {
+        const err = new Error(`磁盘数据已清除，但数据库状态持久化失败：${persistError.message}`);
+        err.code = 'DB_PERSIST_FAILED';
+        err.cleanupResult = {
+          ...stats,
+          success: false,
+          scope: mode,
+          localDataStatus: 'partial',
+          userConfirmedLoginStatus: this.profiles.get(id)?.loginStatus || 'unknown',
+          serverSessionVerification: 'unknown',
+          removedCount: removedTargets.length,
+          missingCount: missingTargets.length,
+          failedTargets: [...failedTargets, { target: 'profile-store', code: 'DB_PERSIST_FAILED', message: persistError.message }],
+        };
+        throw err;
+      }
+
       return {
         ...stats,
         success: failedTargets.length === 0,

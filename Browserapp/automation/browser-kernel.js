@@ -245,6 +245,7 @@ class BrowserKernelManager {
     return createProvider(id, {
       ...configured,
       ...options,
+      expectedSha256: options.expectedSha256 || configured.trustedExpectedSha256 || null,
       executablePath: execPath,
     });
   }
@@ -524,6 +525,7 @@ class BrowserKernelManager {
         path: probe.path,
         version: probe.version,
         sha256: probe.verification?.sha256 || null,
+        trustedExpectedSha256: options.expectedSha256 || null,
         userBuilt: Boolean(options.userBuilt),
       },
     };
@@ -569,12 +571,19 @@ class BrowserKernelManager {
 
   async discoverAll() {
     const discovered = await discoverStandardBrowsers({
-      chromeForTesting: this.meta?.providers?.[SOURCE_CFT] ? { executablePath: this.meta.providers[SOURCE_CFT].path, expectedSha256: this.meta.providers[SOURCE_CFT].sha256 || null } : undefined,
-      chromium: this.meta?.providers?.[SOURCE_CHROMIUM] ? {
-        executablePath: this.meta.providers[SOURCE_CHROMIUM].path,
-        expectedSha256: this.meta.providers[SOURCE_CHROMIUM].sha256 || null,
-        userBuilt: this.meta.providers[SOURCE_CHROMIUM].userBuilt,
-      } : undefined,
+      chromeForTesting: this.meta?.providers?.[SOURCE_CFT]
+        ? {
+          executablePath: this.meta.providers[SOURCE_CFT].path,
+          expectedSha256: this.meta.providers[SOURCE_CFT].trustedExpectedSha256 || null,
+        }
+        : undefined,
+      chromium: this.meta?.providers?.[SOURCE_CHROMIUM]
+        ? {
+          executablePath: this.meta.providers[SOURCE_CHROMIUM].path,
+          expectedSha256: this.meta.providers[SOURCE_CHROMIUM].trustedExpectedSha256 || null,
+          userBuilt: this.meta.providers[SOURCE_CHROMIUM].userBuilt,
+        }
+        : undefined,
     });
     const byId = new Map(discovered.map((entry) => [entry.providerId, entry]));
     const providers = [SOURCE_CHROME_STABLE, SOURCE_CFT, SOURCE_CHROMIUM].map((id) => {
@@ -594,6 +603,7 @@ class BrowserKernelManager {
         publisher: hit?.verification?.signature?.publisher || null,
         signatureStatus: hit?.verification?.signature?.status || null,
         sha256: hit?.verification?.sha256 || cfg?.sha256 || null,
+        expectedSha256: cfg?.trustedExpectedSha256 || null,
         userBuilt: Boolean(cfg?.userBuilt),
         capabilities: caps,
         updatePolicy,

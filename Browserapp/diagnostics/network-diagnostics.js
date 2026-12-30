@@ -3,6 +3,7 @@
 const dns = require('dns').promises;
 const net = require('net');
 const { parseProxy } = require('../proxy-forwarder');
+const { sanitizeUrlForLog, safeUrlOriginPath } = require('../automation/log-sanitizer');
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
 const MAX_EXTERNAL_IP_RESPONSE_BYTES = 16 * 1024;
@@ -22,12 +23,45 @@ function validateExternalIpEndpoint(rawUrl) {
   throw new Error(`外部检测地址必须使用 HTTPS（仅回环测试允许 HTTP，收到 ${endpoint.protocol}）`);
 }
 
+async function readResponseWithByteLimit(resp, maxBytes = MAX_EXTERNAL_IP_RESPONSE_BYTES) {
+  if (resp?.body && typeof resp.body.getReader === 'function') {
+    const reader = resp.body.getReader();
+    const chunks = [];
+    let total = 0;
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          total += value.byteLength;
+          if (total > maxBytes) {
+            await reader.cancel().catch(() => {});
+            throw new Error(`Response size exceeds ${maxBytes} byte limit`);
+          }
+          chunks.push(Buffer.from(value));
+        }
+      }
+      return Buffer.concat(chunks, total);
+    } finally {
+      try { reader.releaseLock(); } catch (_) {}
+    }
+  }
+  const buf = Buffer.from(await resp.arrayBuffer());
+  if (buf.byteLength > maxBytes) {
+    throw new Error(`Response size ${buf.byteLength} exceeds ${maxBytes} byte limit`);
+  }
+  return buf;
+}
+
 /**
  * Local network & privacy diagnostics helper.
  * Explicitly separates:
  * - 'profile-config' (proxy & WebRTC configuration)
  * - 'host-network' / 'manager-process' (Node.js manager lookups — NEVER mislabeled as workspace browser egress)
  * - 'unverified' (untested or requires live visible window)
+ *
+ * Offline diagnostic mode (`allowExternalCheck !== true` and `allowProxySocketCheck !== true`)
+ * NEVER opens remote proxy TCP connections or external HTTP requests.
  */
 async function inspectProfileNetworkPrivacy(profile = {}, options = {}) {
   const now = new Date().toISOString();
@@ -36,28 +70,29 @@ async function inspectProfileNetworkPrivacy(profile = {}, options = {}) {
   const webrtcMode = String(profile?.privacy?.webrtc || 'proxy');
 
   let localDns = {
-    status: '无法判断',
+    status: '未检测',
     sourceKind: 'host-network',
     target: 'host-localhost-dns',
-    resolved: false,
+    resolved: null,
     family: null,
     limitations: '宿主机 Node.js 进程本地解析能力检查，不代表隔离浏览器或代理隧道远端 DNS。',
   };
   if (options.skipLocalDns !== true) {
     try {
       const hit = await dns.lookup('localhost');
+      const resolved = Boolean(hit?.address && net.isIP(String(hit.address)));
       localDns = {
         ...localDns,
-        status: '已实际测试',
-        resolved: Boolean(hit?.address),
-        address: hit?.address || null,
+        status: resolved ? '已实际测试' : '无法判断',
+        resolved,
+        address: resolved ? hit.address : null,
         family: hit?.family || null,
         capturedAt: now,
       };
     } catch (err) {
       localDns = {
         ...localDns,
-        status: '已实际测试',
+        status: '解析失败',
         resolved: false,
         error: String(err?.message || err),
         capturedAt: now,
@@ -71,10 +106,10 @@ async function inspectProfileNetworkPrivacy(profile = {}, options = {}) {
     target: 'configured-proxy-socket',
     ok: null,
     latencyMs: null,
-    status: '无需测试',
-    limitations: '从管理器直连代理端口测活，仅证明 TCP 端口可达，不代表代理鉴权与目标站连通。',
+    status: options.allowProxySocketCheck === true ? '无需测试' : '离线模式未主动连接代理',
+    limitations: '从管理器直连代理端口测活需明确授权，且仅证明 TCP 端口可达，不代表代理鉴权与目标站连通。',
   };
-  if (networkMode === 'proxy' && parsed?.host && parsed?.port) {
+  if (options.allowProxySocketCheck === true && networkMode === 'proxy' && parsed?.host && parsed?.port) {
     const start = Date.now();
     proxyTcpReachability = await new Promise((resolve) => {
       const sock = net.createConnection({ host: parsed.host, port: Number(parsed.port), timeout: 3000 });
@@ -85,59 +120,63 @@ async function inspectProfileNetworkPrivacy(profile = {}, options = {}) {
       });
       sock.once('timeout', () => {
         sock.destroy();
-        resolve({ ...proxyTcpReachability, tested: true, ok: false, latencyMs: Date.now() - start, status: '已实际测试', error: 'timeout' });
+        resolve({ ...proxyTcpReachability, tested: true, ok: false, latencyMs: Date.now() - start, status: '连接超时', error: 'timeout' });
       });
       sock.once('error', (err) => {
         sock.destroy();
-        resolve({ ...proxyTcpReachability, tested: true, ok: false, latencyMs: Date.now() - start, status: '已实际测试', error: String(err?.message || err) });
+        resolve({ ...proxyTcpReachability, tested: true, ok: false, latencyMs: Date.now() - start, status: '连接失败', error: String(err?.message || err) });
       });
     });
   }
 
   let externalIp = {
     tested: false,
-    status: '需要外部检测服务器',
+    status: '未授权外部联网',
     sourceKind: 'manager-process',
     target: 'manager-egress-ip',
     usesExternalNetwork: false,
     representsBrowserWorkspace: false,
     source: null,
     ip: null,
-    note: '默认本地运行不自动查询公网 IP；管理器外部 IP 查询也不等同于隔离浏览器实际出口。',
+    note: '默认本地离线诊断不自动连接外部检测服务器；即使授权外部 IP 查询也仅反映管理器网络出口。',
   };
 
   if (options.allowExternalCheck === true && options.ipEndpoint) {
+    let safeSource = safeUrlOriginPath(options.ipEndpoint);
     try {
       const endpoint = validateExternalIpEndpoint(options.ipEndpoint);
+      safeSource = `${endpoint.origin}${endpoint.pathname}`;
       const fetchImpl = options.fetchImpl || global.fetch;
       if (typeof fetchImpl !== 'function') throw new Error('fetch unavailable');
       const resp = await fetchImpl(endpoint.toString(), {
         method: 'GET',
+        redirect: 'error',
         signal: AbortSignal.timeout ? AbortSignal.timeout(5000) : undefined,
       });
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-      const buf = Buffer.from(await resp.arrayBuffer());
-      if (buf.byteLength > MAX_EXTERNAL_IP_RESPONSE_BYTES) {
-        throw new Error(`Response size ${buf.byteLength} exceeds ${MAX_EXTERNAL_IP_RESPONSE_BYTES} byte limit`);
-      }
+      const buf = await readResponseWithByteLimit(resp, MAX_EXTERNAL_IP_RESPONSE_BYTES);
       const text = buf.toString('utf8');
-      let ip = null;
+      let candidate = null;
       try {
         const json = JSON.parse(text);
-        ip = String(json.ip || json.query || json.origin || '').trim().slice(0, 80) || null;
+        candidate = String(json.ip || json.query || json.origin || '').trim().slice(0, 80) || null;
       } catch (_) {
-        ip = text.trim().slice(0, 80) || null;
+        candidate = text.trim().slice(0, 80) || null;
       }
+      const validIp = candidate && net.isIP(candidate) > 0 ? candidate : null;
       externalIp = {
         tested: true,
-        status: ip ? '已实际测试' : '无法判断',
+        status: validIp ? '已实际测试' : '响应无效（非合法 IP）',
         sourceKind: 'manager-process',
         target: 'manager-egress-ip',
         usesExternalNetwork: true,
         representsBrowserWorkspace: false,
-        source: endpoint.origin + endpoint.pathname,
-        ip,
-        note: '此 IP 由 Env King 管理器进程（宿主网络）发起外部查询获取，仅反映宿主出口，不代表工作区浏览器经代理后的真实出口。',
+        source: safeSource,
+        ip: validIp,
+        ...(validIp ? {} : { error: 'External endpoint returned non-IP payload' }),
+        note: validIp
+          ? '此 IP 由 Env King 管理器进程（宿主网络）发起外部查询获取，仅反映宿主出口，不代表工作区浏览器经代理后的真实出口。'
+          : '外部检测响应未包含有效的 IP 地址，已拒绝将非 IP 文本记为出口地址。',
       };
     } catch (err) {
       externalIp = {
@@ -147,9 +186,9 @@ async function inspectProfileNetworkPrivacy(profile = {}, options = {}) {
         target: 'manager-egress-ip',
         usesExternalNetwork: true,
         representsBrowserWorkspace: false,
-        source: String(options.ipEndpoint || ''),
+        source: safeSource,
         ip: null,
-        error: String(err?.message || err),
+        error: sanitizeUrlForLog(String(err?.message || err)),
         note: '管理器外部 IP 检测请求失败，且结果不代表浏览器真实出口。',
       };
     }
